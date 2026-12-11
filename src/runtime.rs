@@ -92,6 +92,21 @@ pub fn needs_fragment(kind: &str, drops: &[Drop]) -> bool {
 /// The Immolation Blade item carried as content (`WSTObjects.java:16`).
 pub const IMMOLATION_BLADE: &str = "wstweaks:immolation_blade";
 
+/// The blade's old ids, registered upstream as aliases of the one blade item
+/// (`WitherSkeletonTweaks.java:37-38`); the content format has no alias, so the
+/// port declares each as its own item with the blade's components.
+pub const BLAZE_BLADE: &str = "wstweaks:blaze_blade";
+pub const LAVA_BLADE: &str = "wstweaks:lava_blade";
+
+/// Every content id that is the Immolation Blade: the canonical id and its two
+/// alias ids, in that order.
+pub const BLADE_ITEM_IDS: [&str; 3] = [IMMOLATION_BLADE, BLAZE_BLADE, LAVA_BLADE];
+
+/// Whether `id` names the blade under any of its three ids.
+pub fn is_blade_item(id: &str) -> bool {
+    BLADE_ITEM_IDS.contains(&id)
+}
+
 /// The bow a converted skeleton is given (`Give Bows`).
 pub const CONVERSION_BOW: &str = "minecraft:bow";
 
@@ -381,6 +396,29 @@ mod tests {
         assert_eq!(guaranteed_skull(STRAY), Some(SKELETON_SKULL));
         assert_eq!(guaranteed_skull(BOGGED), Some(SKELETON_SKULL));
         assert_eq!(guaranteed_skull("minecraft:zombie"), None);
+    }
+
+    #[test]
+    fn blade_alias_census_lists_all_three_ids_and_nothing_else() {
+        // Upstream registers `blaze_blade`/`lava_blade` as registry aliases of the
+        // one blade item (`WitherSkeletonTweaks.java:37-38`); the port's census is
+        // the three content ids that share the blade's components and Part.
+        assert_eq!(
+            BLADE_ITEM_IDS,
+            [
+                "wstweaks:immolation_blade",
+                "wstweaks:blaze_blade",
+                "wstweaks:lava_blade"
+            ]
+        );
+        for id in BLADE_ITEM_IDS {
+            assert!(is_blade_item(id), "{id}");
+        }
+        assert_eq!(BLAZE_BLADE, "wstweaks:blaze_blade");
+        assert_eq!(LAVA_BLADE, "wstweaks:lava_blade");
+        assert!(!is_blade_item(SKULL_FRAGMENT));
+        assert!(!is_blade_item(STONE_SWORD));
+        assert!(!is_blade_item(""));
     }
 
     #[test]

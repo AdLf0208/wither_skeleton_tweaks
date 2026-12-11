@@ -4,9 +4,10 @@ Ported from **Wither Skeleton Tweaks** (mod id `wstweaks`, MIT; Modrinth
 `wither-skeleton-tweaks`) for Minecraft Java 1.21.1 NeoForge. Local-only port.
 
 Status: `ported` — conversion, drop cleanup, the skull-fragment item and its
-`Shard Drop Chance` config, and the Immolation Blade (content + hit path) are
+`Shard Drop Chance` config, and the Immolation Blade (content + hit path and
+its `blaze_blade`/`lava_blade` alias ids as distinct content items, 0.2.2) are
 implemented and verified. Remaining gaps are recorded below (the blade's
-fireworks damage source, alias ids and non-modelled config keys).
+fireworks damage source labelling and non-modelled config keys).
 
 Campaign pin: Horizon `1d63e0a5a37a7a708eb0b32b49bf0dfeb28ed8a9`, horizon-mixins
 `5a64af938ec86b00d53d16a408aabc0038fb3e57`, `game.rs` SHA-256
@@ -1158,11 +1159,16 @@ files under `assets/`/`data/`, `src/{lib,runtime,config}.rs`, `uses.json`). No `
   cannot be replaced there. The conversion therefore still runs in `mob_spawned`
   (post-add) and removes/re-spawns the mob, which also converts `/summon` (a port behaviour,
   not upstream's). `natural: false` covers spawners and eggs too, so gating on it would
-  under-convert.
+  under-convert. **Re-audited at 11cd443 (2026-12-11): still
+  `blocked(UnspawnedMobEdits::set_kind)`** — no kind/type setter, no spawn-time NBT
+  surface and no pre-add replacement handle at this pin; see §"Spawn-stage re-audit at
+  11cd443" below for the grep verdicts and the in-game CustomName probe.
 - **Modded skeleton subclasses** match by the four vanilla ids (`is_skeleton_family`), not by
   the class; the API exposes kinds, not Java inheritance.
-- **Blade alias ids** `wstweaks:blaze_blade` / `wstweaks:lava_blade` cannot be declared (the
-  content format has no aliases).
+- **Blade alias ids** `wstweaks:blaze_blade` / `wstweaks:lava_blade` — **closed in 0.2.2 by
+  distinct-id declaration** (see §"Blade alias ids at 11cd443" below): the literal registry
+  alias (one entry under two ids) is still absent at 11cd443, but each id is declared with
+  the blade's components and the blade Part is attached to all three keys.
 - **Config keys** other than `Shard Drop Chance` and `Give Bows`: `Durability`,
   `Attack Damage`, `Attack Speed` are fixed content components; `Delete Swords` and
   `Convert All Biomes` are not modelled (defaults true / false).
@@ -1314,21 +1320,172 @@ outcome matches).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Spawn-stage re-audit at 11cd443 (2026-12-11): `blocked(UnspawnedMobEdits::set_kind)`, no package change
+
+Gate first, code second: the 11cd443 surface (`ports/_shared/sdk/11cd443/surface.json` —
+819 hooks / 1,930 handles / 1,834 types — plus the pin crates under
+`ports/_shared/pins/horizon-11cd443/crates/horizon-mod-vocab/` and the SDK api-source)
+was grepped for every finalize-spawn mutation candidate. Full log:
+`ports/_shared/evidence/wstweaks/spawnstage-11cd443/grep-surface.log`. Verdicts:
+
+| Candidate | Verdict at 11cd443 |
+|---|---|
+| Writable kind/type on the unspawned mob | **Absent.** `finalize_spawn`'s `kind` is `&'a str` (not `&mut`); `UnspawnedMobRef::kind(&dyn Host) -> Result<Identifier, …>` is a read. `UnspawnedMobEdits` (`entity/unspawned_mob.rs:52-103`) has exactly seven methods — `set_equipment`, `set_attribute_base`, `add_attribute_modifier`, `remove_attribute_modifier`, `add_tag`, `remove_tag`, `set_custom_name` — and the game impl (`native_unspawned_mob.rs:464-575`) matches. No `set_kind`/`set_type`/`change_kind` anywhere in surface handles or the named pin files (grep: no matches). |
+| Spawn-time NBT read/write | **Absent on the unspawned handle.** No `nbt` on `UnspawnedMobRef`/`UnspawnedMobEdits`. `EntityRef::nbt`/`merge_nbt` exist but need `&mut dyn ServerHost` (post-add only), and `LevelRef::spawn_mob(host, kind, pos, reason)` takes no NBT — so even a `mob_spawned` NBT copy cannot be expressed at finalize stage. |
+| Entity replacement handles | **Absent.** No `replace_entity`/`morph`/`convert_to` handle in surface.json; the only in-place conversion is `MobRef::zombify` (piglins only). `finalize_spawn`'s host is read-only (`&dyn Host`), so a cancelled spawn cannot be replaced from inside the hook either. |
+| Pre-add alternatives to `mob_spawned` | **None that can change type.** `entity_constructing` (listen; `holder` + `kind: &'a str`; "read nothing else of it… Nothing can be cancelled"); `mob_spawn_position_check` (read-only host, `UnspawnedMobRef` reads only); `entity_join_level` (cancellable, but the entity "is already in the level's lists" — post-add, same timing class as `mob_spawned`). |
+
+Therefore `blocked(UnspawnedMobEdits::set_kind)`: the missing surface is a kind setter on
+`UnspawnedMobEdits` (or a mutable `kind` on `FinalizeSpawnEvent`). No package change —
+0.2.1 stands, rebuilt byte-identical (below). This is the measured stop the recut's
+next-slice text anticipated.
+
+**In-game discriminator (the verbatim probe).** `tools/e2e.sh` now carries the probe in
+both legs (default leg after the `Give Bows=false` phase; control leg on the
+package-free game). Default leg, modded game:
+
+```
+ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 0 64 0 {CustomName:'\"WsProbe\"',PersistenceRequired:1b}"
+-> PROBE_CONVERTED (a wither skeleton is at the summon point)
+probe CustomName reply: {"chat":["Found no elements matching CustomName"],"ok":true}
+probe PersistenceRequired reply: {"chat":["Wither Skeleton has the following entity data: 0b"],"ok":true}
+```
+
+The name summoned as `WsProbe` is gone on the converted wither skeleton
+(`Found no elements matching CustomName`) and `PersistenceRequired` reads `0b`, not the
+summoned `1b` — the discard-and-respawn path loses both, exactly as predicted.
+Differential: on the package-free `CONTROL_GAME` the same verbatim summon stays a
+skeleton and the name survives —
+`control probe CustomName reply: {"chat":["\"WsProbe\" has the following entity data: '\"WsProbe\"'"],"ok":true}`
+— so the probe itself is valid and the loss is the port's conversion.
+
+| Leg | Log (`spawnstage-11cd443/`) | Verdict |
+|---|---|---|
+| default | `e2e-default.log` | PASS + EXIT:0 (probe above; all recut assertions unchanged) |
+| `SELFTEST=1` | `e2e-selftest.log` | FAIL (`NEGATIVE: the Nether skeleton converted…`) + EXIT:1 |
+| `CONTROL=1` | `e2e-control.log` | PASS + EXIT:0 (`CONTROL_SKELETON_KEPT`, probe name survives, `fragment=0 blade=0 stick=1`) |
+| `CONTROL=1 SELFTEST=1` | `e2e-control-selftest.log` | FAIL (`SELFTEST control…`) + EXIT:1 |
+
+Launcher game rebuilt for the legs (`launcher-build.log`:
+`native-11cd443-8bf504bfbebb`, wstweaks 0.2.1); legs through
+`build-slot.sh e2e` with `BUILD_LOCAL=1` scoped to the e2e steps (as the recut ran
+them; fmt/clippy/test were remote-forwarded with `BUILD_LOCAL` unset). Headless runs:
+no screenshot/visual claim.
+
+### Ladder (package unchanged, re-proven)
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo fmt --check` | 0 | `spawnstage-11cd443/sdk-fmt.log` |
+| `cargo clippy --all-targets -- -D warnings` | 0 | `sdk-clippy.log` (0 warnings) |
+| `cargo test` | 0 | `sdk-test.log`: 9 passed / 0 failed |
+| `cargo horizon-mod build` ×2 (`rm -f Cargo.lock` first, `BUILD_LOCAL=1` build step) | 0, byte-identical to delivered (`cmp` clean, no packed `Cargo.lock`) | `sdk-build-check-fits.log` |
+| `cargo horizon-mod check wstweaks.hmod` | 0 | same log |
+| `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod fits wstweaks.hmod --build 11cd4438…` | 0 (`11cd443  made for`) | same log |
+
+Package: `ports/wstweaks/wstweaks.hmod` **unchanged** — **27,080 B**, sha256
+`9e5cc1c7efe2766821b0faee94057ae56e3bdee8d30eb29420a91d199aeaa577` (the 0.2.1 recut
+bytes; version stays 0.2.1, no changelog entry, no bump — an evidence-only slice is
+not a version). Only `tools/e2e.sh` (probe phases) and this notes section changed;
+`src/` is untouched, so the launcher game and the package are the recut's.
+
+Coverage for this family: spawn-stage conversion — `blocked(UnspawnedMobEdits::set_kind)`
+(probe measured in game on both games above); natural-conversion behaviour itself
+remains `tested` by the recut legs, re-run green here.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+
+## Blade alias ids at 11cd443 (2026-12-11): distinct ids declared, version 0.2.2
+
+Upstream registers the old ids as true registry aliases of the one blade item —
+`BuiltInRegistries.ITEM.addAlias(loc("blaze_blade"), …)` and the same for
+`lava_blade` (`WitherSkeletonTweaks.java:37-38`, re-read in the upstream clone
+this slice). Everything keyed on the item therefore shares: components, hit
+behaviour, tag membership (`#minecraft:swords`) and model/lang; the recipe
+outputs only the canonical id. Gate first at pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (full log:
+`ports/_shared/evidence/wstweaks/aliases-11cd443/grep-surface.log`):
+
+| Piece | Verdict at 11cd443 |
+|---|---|
+| True alias (one entry under two ids) | **Absent.** The content item schema `ItemFile` is `#[serde(deny_unknown_fields)]` with exactly `template`, `max_stack_size`, `rarity`, `components`, `crafting_remainder`, `block`, `arm_pose` (`crates/horizon-mod-package/src/content.rs:773-784`); no `addAlias`/`register_alias` in that crate, and no alias surface in the vocab content modules. Would be `blocked(...)` for a literal alias. |
+| Distinct-id declaration (one item per file) | **Expressible.** Each `data/<id>/horizon/item/<path>.json` becomes an `Item` whose id is its path (`content.rs:1413-1433`); the `items` hook documents the same file shape and code-declared `mod_api::Item`s (`crates/horizon-mod-vocab/src/hooks/items.rs:5-13`). |
+| Multi-key `ItemPart` attachment | **Expressible, twice over.** `Registrar::item_part(key, part)` attaches to one resolved key and `item_part_tag(tag, part)` to every item in a tag (`crates/horizon-mod-vocab/src/parts/items.rs:99-107`); the impl resolves the key to its id and attaches into the per-id table (`crates/horizon-mod-api/src/parts/items.rs:1906-1934`, dispatch by id at `parts/shared.rs:596-604`). This slice calls `item_part` once per blade key. |
+
+So the slice ships distinct ids (the `REPIN-AUDIT.md` §4 route, re-verified at
+this pin), with one recorded semantic delta: upstream alias stacks are the
+canonical item, while here each id keeps its own stack identity — the three
+ids' stacks do not merge, and `give` returns the id asked for. Components,
+model, lang name and the swords tag are shared by declaration.
+
+**TDD.** RED first: the census test `blade_alias_census_lists_all_three_ids_and_nothing_else`
+failed to compile (`E0425` ×8, `TEST_EXIT=101`, `sdk-test-red.log`). GREEN:
+`runtime.rs` gains `BLAZE_BLADE`, `LAVA_BLADE`, `BLADE_ITEM_IDS` and
+`is_blade_item` beside `IMMOLATION_BLADE`; the standalone suite is **10 passed**
+(was 9). Glue: `Ids.blade` became `Ids.blades: [ItemKey; 3]`, resolved from the
+three runtime ids; `register` attaches `Blade` to each key in a loop, and the
+same-tick `blade_in_hand` loot check now accepts any of the three keys (the
+Part's mark already covered the delayed-death path for every key). Content:
+`data/wstweaks/horizon/item/blaze_blade.json` and `lava_blade.json` are byte
+copies of `immolation_blade.json` (`cmp` clean, sha256 `3c9e3126…` each);
+`assets/wstweaks/items/{blaze,lava}_blade.json` point at the immolation model,
+the two `models/item` copies reuse its handheld model/texture, `en_us.json`
+names all three "Immolation Blade", and `data/minecraft/tags/item/swords.json`
+lists all three ids. No alias recipes: upstream's recipe outputs only
+`wstweaks:immolation_blade`.
+
+**Package 0.2.2** (changelog: blade alias ids `blaze_blade`/`lava_blade`
+declared with the blade's components, swords tag, model/lang and Part on all
+three keys; `horizon-mod.toml` + `Cargo.toml` 0.2.1 → 0.2.2):
+`ports/wstweaks/wstweaks.hmod` **29,483 B**, 38 entries, no packed
+`Cargo.lock`, sha256
+`b20fba2bf6cebdbc5d3e4cabd94d20a1e87d1fbd0b213b1600dbdf660b26e1b2`; build ×2
+byte-identical (`cmp` clean), `check` and `fits --build 11cd4438…` exit 0
+(the final archive differs from the first 0.2.2 build, 29,482 B
+`67acea1a…`, only by `README.md`'s test count 9 → 10 after the game legs —
+a README-only delta that cannot change game behaviour, as in the recut)
+(`11cd443  made for`). `src/runtime.rs` changed by this slice (the census):
+sha256 `6e8420be9fc7f2a04ff7ce59946c0b371c73f492274fa61ea6d6811e6204ec42`, tree
+and package identical; `verify-sdk-package.py wstweaks` exit 0 (1/1). Ladder
+through `build-slot.sh` with `BUILD_LOCAL` unset for fmt/clippy/test
+(remote-forwarded) and `BUILD_LOCAL=1` scoped to the package build/check/fits
+and e2e steps, as the recut ran them: fmt exit 0, clippy `--all-targets -D
+warnings` exit 0, test **10 passed / 0 failed** (`aliases-11cd443/sdk-*.log`,
+also refreshed to the top-level `sdk-*.log`).
+
+**In game** (launcher-built game `native-11cd443-e396d61b6c01`, wstweaks 0.2.2,
+`launcher-build.log`; legs through `build-slot.sh e2e`, headless — no
+screenshot/visual claim; all assertions parsed `ctl` replies):
+
+| leg | log (`aliases-11cd443/`) | verdict | parsed values |
+|---|---|---|---|
+| default | `e2e-default.log` | PASS + EXIT:0 | `inventory: fragment=1 blade=1 blaze_blade=1 lava_blade=1`; blaze_blade golem `100.0 -> 96.0 -> 92.0` (halved by the hit, then fire) vs canonical blade `100.0 -> 96.38400268554688 -> 92.38400268554688` and wooden sword `100.0 -> 99.15392303466795 -> 99.15392303466795`; recut phases unchanged (`NETHER_CONVERTED`, `STRAY_CONVERTED`, `OVERWORLD_KEPT`, fragments chance 1 → 2 stacks / 0 → 0, spawn-stage probe outcome "converted, CustomName did NOT survive", blade kill `minecraft:skeleton_skull`) |
+| `SELFTEST=1` | `e2e-selftest.log` | FAIL + EXIT:1 | recut inversion fires first, as before: `FAIL: NEGATIVE: the Nether skeleton converted…` |
+| `ALIAS_SELFTEST=1` | `e2e-alias-selftest.log` | FAIL + EXIT:1 | fire assertion inverted: `blaze_blade golem health: 100.0 -> 95.42399597167967 -> 91.42399597167967`, then `FAIL: ALIAS_SELFTEST: blaze_blade DID ignite the golem…, but this leg expects it not to` — the alias fire assertion can fail |
+| `CONTROL=1` (no package) | `e2e-control.log` | PASS + EXIT:0 | `control give blaze_blade reply: {"error":"unknown item wstweaks:blaze_blade"}`; `control inventory: fragment=0 blade=0 blaze_blade=0 lava_blade=0 stick=1`; probe name `WsProbe` survives |
+| `CONTROL=1 SELFTEST=1` | `e2e-control-selftest.log` | FAIL + EXIT:1 | `FAIL: SELFTEST control…` as designed |
+
+Coverage for this family: blade alias ids — `tested` (give counts for both alias
+ids, blaze fire in game, CONTROL refusal, ALIAS_SELFTEST inversion); a literal
+registry alias remains `blocked` (absent surface above) and is not claimed —
+the three ids are distinct items whose stacks do not merge. Spawn-stage stays
+`blocked(UnspawnedMobEdits::set_kind)` (not re-litigated; its probe leg above
+re-ran green inside the default/control legs).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-Re-audit the **spawn-stage** gap at pin 11cd443 — exact line: "**Spawn stage.**
-Upstream converts during `FinalizeSpawnEvent`; the SDK's `finalize_spawn` hands a
-read-only `UnspawnedMobRef` … it cannot change the entity type … The conversion
-therefore still runs in `mob_spawned` (post-add) and removes/re-spawns the mob,
-which also converts `/summon`". First grep the 11cd443 SDK surface
-(`ports/_shared/sdk/11cd443/api-source/`, `surface.json`) for any
-`finalize_spawn`/spawn-replacement surface that can change an unspawned mob's
-type or preserve its NBT; stop with `blocked(<symbol>)` naming the missing
-surface if there is none (a measured stop is a complete result). If a surface
-exists, move conversion there (conversion tier `logic` still fits: one server
-event, no new content) and prove it in game with
-`ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 0 64 0 {CustomName:'\"WsProbe\"',PersistenceRequired:1b}"`,
-asserting via `ctl command '… data get entity @e[type=minecraft:wither_skeleton,…] CustomName'`
-that the converted mob kept the name — the assertion the current
-discard-and-respawn path would fail — plus the `SELFTEST=1` inverted leg and
-the package-free `CONTROL=1` leg, all through `build-slot.sh e2e`.
+Unmodelled blade config keys — exact gap line: "**Config keys** other than
+`Shard Drop Chance` and `Give Bows`: `Durability`, `Attack Damage`,
+`Attack Speed` are fixed content components; `Delete Swords` and
+`Convert All Biomes` are not modelled (defaults true / false)"
+(§"Gaps after the migration" above; `REPIN-AUDIT.md` §3 already found the
+route: `native_modify_default_components`, API 79). First gate at the current
+pin for that helper's typed equivalent, then model the three blade stat keys
+in `config/wstweaks.toml` through it for all three blade ids. Tier stays
+`logic`. In-game assertion that proves it: with `durability = 50` in the
+config, `ctl give wstweaks:immolation_blade 1` shows the stack's
+`max_damage`/`durability_left` at 50 in the parsed inventory reply (default
+4096 without the key, CONTROL/config-off differential), with the package-free
+CONTROL leg refusing the id — all through `build-slot.sh e2e`.

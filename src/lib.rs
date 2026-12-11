@@ -53,7 +53,7 @@ const FIREWORKS: &str = "minecraft:fireworks";
 struct Ids {
     skeleton: EntityTypeKey,
     stray: EntityTypeKey,
-    blade: ItemKey,
+    blades: [ItemKey; 3],
     fragment: ItemKey,
     stone_sword: ItemKey,
     bow: ItemKey,
@@ -70,8 +70,9 @@ static BLADE_KILLS: Mutex<Vec<(u32, i64)>> = Mutex::new(Vec::new());
 #[derive(Default)]
 struct Mod;
 
-/// The Immolation Blade's own behaviour: attached to `wstweaks:immolation_blade` as a Part,
-/// so the game calls it only for that item (the retired bundle's global `hurt_enemy` helper
+/// The Immolation Blade's own behaviour: attached to all three blade ids
+/// (`wstweaks:immolation_blade` and its aliases `blaze_blade`/`lava_blade`) as a Part,
+/// so the game calls it only for those items (the retired bundle's global `hurt_enemy` helper
 /// had to check the stack itself).
 struct Blade;
 
@@ -84,14 +85,23 @@ impl Hooks for Mod {
         let ids = Ids {
             skeleton: r.entity_type_key(runtime::SKELETON),
             stray: r.entity_type_key(runtime::STRAY),
-            blade: r.item_key(runtime::IMMOLATION_BLADE),
+            blades: [
+                r.item_key(runtime::IMMOLATION_BLADE),
+                r.item_key(runtime::BLAZE_BLADE),
+                r.item_key(runtime::LAVA_BLADE),
+            ],
             fragment: r.item_key(runtime::SKULL_FRAGMENT),
             stone_sword: r.item_key(runtime::STONE_SWORD),
             bow: r.item_key(runtime::BOW),
             wither_skull: r.item_key(runtime::WITHER_SKULL),
             skeleton_skull: r.item_key(runtime::SKELETON_SKULL),
         };
-        r.item_part(ids.blade, Blade);
+        // The blade Part answers for all three blade ids: upstream's two alias
+        // ids are distinct content items here, each carrying the blade's
+        // components, so each key gets its own attachment.
+        for key in ids.blades {
+            r.item_part(key, Blade);
+        }
         let _ = IDS.set(ids);
     }
 
@@ -308,7 +318,7 @@ fn nearest(
 fn blade_in_hand(ids: &Ids, context: &mod_api::LootDrops<'_>, host: &dyn Host) -> bool {
     context
         .weapon_item(host)
-        .is_some_and(|stack| stack.item() == ids.blade)
+        .is_some_and(|stack| ids.blades.contains(&stack.item()))
 }
 
 /// Upstream's other guaranteed skull: a `minecraft:fireworks` kill (`WSTLootModifier.java:33`).

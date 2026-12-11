@@ -24,7 +24,7 @@ wstweaks.hmod            the delivered package (built by `cargo horizon-mod buil
 horizon-mod.toml         the only manifest: id, version, api = "0.2", [native] pins
 Cargo.toml               one crate; depends only on horizon-mod-api from .horizon/sdk/
 src/lib.rs               the one `impl Hooks`, the blade's `ItemPart`, the item keys
-src/runtime.rs           the pure rules and their 9 tests — no mod_api types
+src/runtime.rs           the pure rules and their 10 tests — no mod_api types
 src/config.rs            config/wstweaks.toml through the host's config service
 assets/wstweaks/         item definitions, models, textures, lang
 data/wstweaks/           item declarations, recipes, creative tab

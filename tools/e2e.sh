@@ -45,6 +45,11 @@
 #   CONTROL=1:    mini scenario on CONTROL_GAME (no package): the Nether
 #                 skeleton stays a skeleton and the wstweaks ids are absent
 #                 -> PASS + EXIT:0 (with SELFTEST=1: FAIL + EXIT:1)
+#   ALIAS_SELFTEST=1: full scenario, but the blaze_blade fire assertion is
+#                 inverted (expects no ignition) -> FAIL + EXIT:1 at that phase
+# Blade alias ids (0.2.2): `wstweaks:blaze_blade`/`lava_blade` give into the
+# inventory, and a NoAI iron golem hit with blaze_blade ignites (health keeps
+# falling) like the canonical blade.
 set -euo pipefail
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
@@ -67,6 +72,8 @@ SELFTEST=${SELFTEST:-0}
 [ "$NEGATIVE" = 1 ] && WANT_CONVERTED=0 || WANT_CONVERTED=1
 # CONTROL=1 runs the mini leg on CONTROL_GAME (the same Nightly, no package).
 CONTROL=${CONTROL:-0}
+# ALIAS_SELFTEST=1 inverts only the blaze_blade fire assertion below.
+ALIAS_SELFTEST=${ALIAS_SELFTEST:-0}
 if [ "$CONTROL" = 1 ]; then
     [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
@@ -231,15 +238,29 @@ control_leg() {
     ctl give minecraft:stick 1 >/dev/null || fail "control: cannot give a vanilla stick"
     ctl give wstweaks:fragment 1 >/dev/null 2>&1 || true
     ctl give wstweaks:immolation_blade 1 >/dev/null 2>&1 || true
+    blaze_reply=$(ctl give wstweaks:blaze_blade 1 2>&1 || true)
+    echo "control give blaze_blade reply: $blaze_reply"
+    ctl give wstweaks:lava_blade 1 >/dev/null 2>&1 || true
     sleep 1
     inv=$(ctl inventory)
     echo "$inv"
     n_frag=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:fragment"] // 0)')
     n_blade=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:immolation_blade"] // 0)')
+    n_blaze=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:blaze_blade"] // 0)')
+    n_lava=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:lava_blade"] // 0)')
     n_stick=$(printf '%s' "$inv" | jq -r '(.counts["minecraft:stick"] // 0)')
-    echo "control inventory: fragment=$n_frag blade=$n_blade stick=$n_stick"
-    [ "$n_frag" -eq 0 ] && [ "$n_blade" -eq 0 ] || fail "the control game has a wstweaks item, so it is not package-free"
+    echo "control inventory: fragment=$n_frag blade=$n_blade blaze_blade=$n_blaze lava_blade=$n_lava stick=$n_stick"
+    [ "$n_frag" -eq 0 ] && [ "$n_blade" -eq 0 ] && [ "$n_blaze" -eq 0 ] && [ "$n_lava" -eq 0 ] || fail "the control game has a wstweaks item, so it is not package-free"
     [ "$n_stick" -ge 1 ] || fail "the control game cannot even give a vanilla item: the check is not a valid control"
+    # Control probe: without the package the named summoned skeleton keeps
+    # its CustomName verbatim, so the main leg's lost name is the port's.
+    echo "== control probe: named Nether skeleton keeps its CustomName without the package =="
+    ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 3 64 0 {CustomName:'\"WsProbe\"',PersistenceRequired:1b}" >/dev/null
+    sleep 1
+    probe_name=$(ctl command 'execute in minecraft:the_nether run data get entity @e[type=minecraft:skeleton,x=3,y=64,z=0,distance=..2,limit=1] CustomName')
+    echo "control probe CustomName reply: $probe_name"
+    expect WsProbe "$probe_name"
+    ctl command "execute in minecraft:the_nether run kill @e[type=minecraft:skeleton]"
     ctl quit >/dev/null 2>&1 || true
     sleep 2
     trap - EXIT
@@ -325,15 +346,21 @@ ctl command "kill @e[type=minecraft:skeleton]"
 echo "== content: both items are giveable =="
 ctl give wstweaks:fragment 1 >/dev/null || fail "cannot give wstweaks:fragment"
 ctl give wstweaks:immolation_blade 1 >/dev/null || fail "cannot give wstweaks:immolation_blade"
+ctl give wstweaks:blaze_blade 1 >/dev/null || fail "cannot give wstweaks:blaze_blade"
+ctl give wstweaks:lava_blade 1 >/dev/null || fail "cannot give wstweaks:lava_blade"
 ctl give minecraft:wooden_sword 1 >/dev/null || fail "cannot give the control sword"
 sleep 1
 inv=$(ctl inventory)
 echo "$inv"
 fragments=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:fragment"] // 0)')
 blades=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:immolation_blade"] // 0)')
+blaze=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:blaze_blade"] // 0)')
+lava=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:lava_blade"] // 0)')
 [ "$fragments" -ge 1 ] || fail "wstweaks:fragment is missing from the inventory"
 [ "$blades" -ge 1 ] || fail "wstweaks:immolation_blade is missing from the inventory"
-echo "inventory: fragment=$fragments blade=$blades"
+[ "$blaze" -ge 1 ] || fail "wstweaks:blaze_blade is missing from the inventory"
+[ "$lava" -ge 1 ] || fail "wstweaks:lava_blade is missing from the inventory"
+echo "inventory: fragment=$fragments blade=$blades blaze_blade=$blaze lava_blade=$lava"
 
 echo "== drop cleanup: fresh undamaged bow is not dropped =="
 # Control: a zombie (not skeleton family) keeps the identical fresh bow, so
@@ -418,6 +445,27 @@ ctl command "execute in minecraft:the_nether run kill @e[type=minecraft:wither_s
 printf 'shard_drop_chance = 1.0\n' > "$CONFIG"
 sleep 2
 
+echo "== spawn-stage probe: named Nether skeleton (CustomName discriminator) =="
+# Verbatim probe from the spawn-stage slice: a finalize-stage conversion
+# would keep the summoned mob's CustomName/PersistenceRequired; the current
+# mob_spawned discard-and-respawn cannot. The replies are quoted verbatim
+# and the outcome recorded either way (blocked surface at 11cd443: absent).
+ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 0 64 0 {CustomName:'\"WsProbe\"',PersistenceRequired:1b}"
+sleep 1
+probe_converted=$(ctl command "execute in minecraft:the_nether if entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4] run say PROBE_CONVERTED")
+echo "$probe_converted"
+expect PROBE_CONVERTED "$probe_converted"
+probe_name=$(ctl command 'execute in minecraft:the_nether run data get entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4,limit=1] CustomName')
+echo "probe CustomName reply: $probe_name"
+probe_persist=$(ctl command 'execute in minecraft:the_nether run data get entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4,limit=1] PersistenceRequired')
+echo "probe PersistenceRequired reply: $probe_persist"
+case "$probe_name" in
+    *WsProbe*) fail "CustomName survived conversion: $probe_name (a finalize-stage type surface exists and this slice is unblocked)" ;;
+esac
+echo "probe outcome: converted, CustomName did NOT survive (discard-and-respawn; blocked(UnspawnedMobEdits::set_kind))"
+ctl command "execute in minecraft:the_nether run kill @e[type=minecraft:wither_skeleton]"
+sleep 1
+
 echo "== blade: sets an iron golem on fire, a wooden sword does not =="
 ctl command "kill @e[type=minecraft:wither_skeleton]"
 ctl command "kill @e[type=minecraft:skeleton]"
@@ -462,6 +510,32 @@ echo "wooden-sword golem health: $before -> $after_hit -> $after_fire"
 health_lt "$after_hit" "$before" || fail "the wooden sword did not damage the golem"
 health_eq "$after_fire" "$after_hit" || fail "the wooden sword set the golem on fire"
 
+echo "== blade alias: wstweaks:blaze_blade ignites a NoAI iron golem =="
+ctl command "kill @e[type=minecraft:iron_golem]"
+ctl command "kill @e[type=minecraft:item]"
+ctl command "summon minecraft:iron_golem 2 64 0 {NoAI:1b}"
+sleep 1
+golem=$(mob_id iron_golem)
+[ -n "$golem" ] || fail "no iron golem to hit with the alias blade"
+ctl select wstweaks:blaze_blade >/dev/null || fail "cannot select wstweaks:blaze_blade"
+before=$(mob_health iron_golem)
+[ -n "$before" ] || fail "no health reading for the blaze_blade golem"
+ctl attack "$golem" >/dev/null || fail "the blaze_blade swing missed the golem"
+sleep 1
+after_hit=$(mob_health iron_golem)
+sleep 4
+after_fire=$(mob_health iron_golem)
+echo "blaze_blade golem health: $before -> $after_hit -> $after_fire"
+if [ "$ALIAS_SELFTEST" = 1 ] || [ "$SELFTEST" = 1 ]; then
+    if health_lt "$after_fire" "$after_hit"; then
+        fail "ALIAS_SELFTEST: blaze_blade DID ignite the golem ($before -> $after_hit -> $after_fire), but this leg expects it not to"
+    fi
+    fail "ALIAS_SELFTEST: blaze_blade did not ignite the golem either way ($before -> $after_hit -> $after_fire)"
+else
+    health_lt "$after_hit" "$before" || fail "the blaze_blade hit did not damage the golem"
+    health_lt "$after_fire" "$after_hit" || fail "the blaze_blade did not set the golem on fire"
+fi
+
 echo "== blade: a blade kill guarantees a skeleton skull =="
 # Control: an ordinary death of the same mob drops no skeleton skull (vanilla
 # skeletons only drop one from a charged creeper).
@@ -499,6 +573,6 @@ ctl quit >/dev/null 2>&1 || true
 sleep 2
 trap - EXIT
 rm -rf "$SCRATCH" 2>/dev/null || true
-echo "done: nether skeleton + stray converted, overworld skeleton kept, items giveable, fragment chance 1 -> drop / chance 0 -> none, blade burns but wooden sword does not, blade kill beheads a skeleton"
-echo "PASS: wstweaks recut 11cd443 (conversion with a fresh bow and Give Bows=false bare, cleanup, fragment chance 1/0, blade fire differential, blade beheading)"
+echo "done: nether skeleton + stray converted, overworld skeleton kept, items giveable, fragment chance 1 -> drop / chance 0 -> none, blade burns but wooden sword does not, blaze_blade alias ignites, blade kill beheads a skeleton"
+echo "PASS: wstweaks recut 11cd443 (conversion with a fresh bow and Give Bows=false bare, cleanup, fragment chance 1/0, blade fire differential, blaze_blade alias fire, blade beheading)"
 echo "EXIT:0"

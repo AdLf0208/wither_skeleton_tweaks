@@ -1,6 +1,8 @@
 {
   "replace": false,
   "values": [
-    "wstweaks:immolation_blade"
+    "wstweaks:immolation_blade",
+    "wstweaks:blaze_blade",
+    "wstweaks:lava_blade"
   ]
 }
