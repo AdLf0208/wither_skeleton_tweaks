@@ -7,9 +7,10 @@ Status: `ported` — conversion, drop cleanup, the skull-fragment item and its
 `Shard Drop Chance` config, the Immolation Blade (content + hit path and
 its `blaze_blade`/`lava_blade` alias ids as distinct content items, 0.2.2),
 and its three blade stat keys modelled at the load boundary (0.2.3) are
-implemented and verified. Remaining gaps are recorded below (the blade's
-fireworks damage source labelling and the unmodelled `Delete Swords` /
-`Convert All Biomes` keys).
+implemented and verified, and `Delete Swords` is modelled through
+`config/wstweaks.toml` (0.2.4). Remaining gaps are recorded below (the
+blade's fireworks damage source labelling and the unmodelled
+`Convert All Biomes` / `All Biomes Chance` keys).
 
 Campaign pin: Horizon `1d63e0a5a37a7a708eb0b32b49bf0dfeb28ed8a9`, horizon-mixins
 `5a64af938ec86b00d53d16a408aabc0038fb3e57`, `game.rs` SHA-256
@@ -1174,8 +1175,10 @@ files under `assets/`/`data/`, `src/{lib,runtime,config}.rs`, `uses.json`). No `
 - **Config keys** other than `Shard Drop Chance` and `Give Bows`: `Durability`,
   `Attack Damage` and `Attack Speed` are modelled since 0.2.3 as load-boundary
   settings written through `modify_default_components` (see §"Blade config keys
-  at 11cd443" below); `Delete Swords`, `Convert All Biomes` and
-  `All Biomes Chance` are not modelled (defaults true / false / 0.15).
+  at 11cd443" below); `Delete Swords` is modelled since 0.2.4 through
+  `config/wstweaks.toml` like `Give Bows` (see §"Delete Swords at 11cd443"
+  below); `Convert All Biomes` and `All Biomes Chance` are not modelled
+  (defaults false / 0.15).
 - **No log surface**: the config read and its reloads are silent (fidelity change 5).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
@@ -1568,17 +1571,110 @@ not claimed). Spawn-stage stays `blocked(UnspawnedMobEdits::set_kind)`
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Delete Swords at 11cd443 (2026-12-11): config key modelled, version 0.2.4
+
+Derivation first, from the jar (`WitherSkeletonTweaks-1.21.1-10.1.1.jar`,
+sha256 `c8dd24ee672fd1e620ab20ae1d34d5e85b203d653258914d7e2b8c74498940d0`,
+`ports/_shared/licence-cache/`) and the matching upstream clone `1962c69`
+(full log: `deleteswords-11cd443/jar-derivation.log`):
+
+- `WSTConfig.java:21`: `delSwords = cfg.getBoolean("Delete Swords", "general",
+  true, "If stone swords and other trash are removed from wither skeleton
+  drop tables.")` — default **true**. The jar's `WSTConfig.class` carries the
+  same `Delete Swords` string, description and `delSwords` field.
+- The consumer runs **on death, not at conversion**: `WSTEvents.java:47-57`
+  `handleDropsEvent` → `delSwords(LivingDropsEvent)` removes
+  `STONE_SWORD`/`BOW` stacks only when `WSTConfig.delSwords` is on and the
+  entity is an `AbstractSkeleton` (the jar's `WSTEvents.class` likewise names
+  `delSwords(LivingDropsEvent)`, `AbstractSkeleton`, `getDrops`, `removeIf`).
+  Conversion equipment is the separate `Give Bows` branch
+  (`WSTEvents.java:39-42`).
+
+Port path and timing verdict: **present, not blocked.** Before this slice
+`loot_drops` (`src/lib.rs`) removed the cleaned drops unconditionally — the
+default-true behaviour hardcoded. The Give Bows precedent reads
+`config/wstweaks.toml` through `register_configs` (default text written when
+missing) + `config_loading` (a Server config loads before each world), and
+`config::current(host)` (`src/config.rs`) re-reads the file when its mtime
+changes in the world phase — the read `mob_spawned` uses for `give_bows` and
+`loot_drops` for `shard_drop_chance`. `delete_swords` is read the same way in
+`loot_drops`, before the retain, so a value written before launch (or
+rewritten since) is in force before that death's drops roll. No
+`blocked(<symbol>)` was needed for the read path.
+
+**TDD.** RED first: the two new tests failed to compile — 15 errors
+(`E0425`/`E0560`/`E0609`: `is_deleted_drop` and `Config::delete_swords`
+missing), `TEST_EXIT=101` (`sdk-test-red.log`). GREEN: `Config.delete_swords`
+(default true; the parse follows Give Bows — `true`/`false` set it, any other
+value keeps the default) and the pure `is_deleted_drop(kind, drop,
+delete_swords)` rule (`delete_swords && is_cleaned_drop(...)`) in
+`src/runtime.rs`; the glue gates the `loot_drops` retain on the config value.
+The standalone suite is **16 passed** (was 14).
+
+**Package 0.2.4** (`horizon-mod.toml` + `Cargo.toml` 0.2.3 → 0.2.4; changelog:
+`Delete Swords` modelled — `delete_swords` in `config/wstweaks.toml`, default
+true, gates the skeleton-family weapon-drop cleanup like upstream):
+`ports/wstweaks/wstweaks.hmod` **33,191 B**, 38 entries, no packed
+`Cargo.lock`, sha256
+`bc11e30c1bdf51e760e50b95a35460b151419af88ab8eb358bb9672ea3168ed5`; build ×2
+byte-identical (`cmp` clean), `check` and `fits --build 11cd4438…` exit 0
+(`11cd443  made for`); `verify-sdk-package.py wstweaks` exit 0 (1/1, runtime
+sha256 `eaefddb0…ff2` tree = package). Ladder through `build-slot.sh` with
+`BUILD_LOCAL` unset for fmt/clippy/test (remote-forwarded) and `BUILD_LOCAL=1`
+scoped to exactly the package build/check/fits lease and every e2e lease:
+fmt `--check` exit 0, clippy `--all-targets -D warnings` exit 0, test
+**16 passed / 0 failed** (`deleteswords-11cd443/sdk-*.log`, refreshed to the
+top-level `sdk-*.log`).
+
+**Convert All Biomes — stated separately, not trivially covered.** Its parse
+could follow the same path, but the behaviour cannot: `WSTEvents.java:27`
+converts a non-Nether skeleton only when raw brightness `< 9` and
+`rand.nextFloat() < allBiomesChance`, and `conversion_target(dimension,
+kind)` has no brightness/chance input. Shipping a parsed-but-dead pair of
+keys would claim a model that does nothing, so both keys stay unmodelled
+(defaults false / 0.15).
+
+**In game** (launcher-built game, wstweaks 0.2.4, `launcher-build.log`; legs
+through `build-slot.sh e2e` with `BUILD_LOCAL=1`, headless — no
+screenshot/visual claim; all assertions parsed `ctl` replies):
+
+| leg | log (`deleteswords-11cd443/`) | verdict | parsed values |
+|---|---|---|---|
+| `DELETESWORDS=1` (`delete_swords=false` written before launch) | `e2e-deleteswords.log` | PASS + EXIT:0 | converted equipment `{mainhand: {count: 1, id: "minecraft:bow"}}`; zombie control bow stacks 1; wither skeleton bow stacks **1** (entity `durability_left=384 max_damage=384` — the fresh forced bow kept) with bone/fragment beside it; flipped to `delete_swords = true` mid-session, the same forced wither drops bow stacks **0** (fragment + 2 bones only) |
+| `DELETESWORDS=1 DELETE_SELFTEST=1` | `e2e-deleteswords-selftest.log` | FAIL + EXIT:1 | `FAIL: DELETE_SELFTEST: the wither skeleton DID drop its fresh bow (1 stacks) at delete_swords=false…` — the bow-drop assertion can fail |
+| default | `e2e-default.log` | PASS + EXIT:0 | recut + spawn-stage probe + alias + blade-stat-default phases green (`NETHER_CONVERTED`, fragments 1 → 2 stacks / 0 → 0, probe CustomName did NOT survive, `Give Bows=false` bare equipment `{mainhand: stone_sword}`, golem `100.0 -> 96.0 -> 92.0` vs wooden sword `100.0 -> 98.949… -> 98.949…`, all three blade ids `max_damage=4096`) |
+| `SELFTEST=1` | `e2e-selftest.log` | FAIL + EXIT:1 | `FAIL: NEGATIVE: the Nether skeleton converted…` |
+| `ALIAS_SELFTEST=1` | `e2e-alias-selftest.log` | FAIL + EXIT:1 | `FAIL: ALIAS_SELFTEST: blaze_blade DID ignite the golem (100.0 -> 96.384… -> 92.384…)…` |
+| `CONFIGKEYS=1` | `e2e-configkeys.log` | PASS + EXIT:0 | `max_damage=50 durability_left=50` on all three blade ids; wooden-sword control 59 |
+| `CONFIGKEYS=1 CONFIG_SELFTEST=1` | `e2e-configkeys-selftest.log` | FAIL + EXIT:1 | `FAIL: configkeys: wstweaks:immolation_blade max_damage is '50', want '4096'…` |
+| `CONTROL=1` (no package) | `e2e-control.log` | PASS + EXIT:0 | `{"error":"unknown item wstweaks:blaze_blade"}`; `fragment=0 blade=0 blaze_blade=0 lava_blade=0 stick=1`; probe name `WsProbe` survives |
+| `CONTROL=1 SELFTEST=1` | `e2e-control-selftest.log` | FAIL + EXIT:1 | `FAIL: SELFTEST control…` as designed |
+
+Coverage for this family: Delete Swords — `tested` (false keeps the parsed
+fresh bow, true deletes it, zombie differential in reverse, selftest
+inversion, package-free refusal); the stone-sword half rides the same
+predicate and existing unit tests. Spawn-stage stays
+`blocked(UnspawnedMobEdits::set_kind)` (its probe leg re-ran green inside the
+default/control legs).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-Model `Delete Swords` — exact gap line: "**Config keys** other than
-`Shard Drop Chance` and `Give Bows`: … `Delete Swords` and
-`Convert All Biomes` are not modelled (defaults true / false)"
-(§"Gaps after the migration" above; upstream default true,
-`WSTConfig.java:21`, consumed by the drop cleanup in `WSTEvents.java:52-56`).
-It fits the existing modelled-key path (`config/wstweaks.toml` through
-`register_configs`/`config_loading` + the world-phase re-read, like
-`Give Bows`), tier `logic`. In-game assertion that proves it: with
-`delete_swords = false` in the config, a wither skeleton holding a fresh
-bow drops it (the zombie-control differential in reverse: same forced
-bow, kept), and with the default `true` it drops none — all through
-`build-slot.sh e2e`, which already force-equips the test mobs.
+Model `Convert All Biomes` + `All Biomes Chance` — exact gap line:
+"`Convert All Biomes` and `All Biomes Chance` are not modelled (defaults
+false / 0.15)" (§"Gaps after the migration" above, as updated by the Delete
+Swords section). Upstream: `WSTConfig.java:19-20` (defaults false / 0.15),
+consumed at `WSTEvents.java:27` — a non-Nether skeleton converts only when
+raw brightness `< 9` and `rand.nextFloat() < allBiomesChance`. Tier `logic`;
+the keys follow the same `config/wstweaks.toml` Give-Bows path, but
+`conversion_target` needs brightness/chance inputs and the glue needs a
+brightness read, so the first step is to grep the 11cd443 surface for a
+block-light read and stop `blocked(<symbol>)` if it is absent. In-game
+assertion that proves it: with `convert_all_biomes = true` and
+`all_biomes_chance = 1.0`, an Overworld skeleton summoned inside an enclosed
+dark box (roofed/walled at y=64, no light sources) converts — parsed
+`OVERWORLD_DARK_CONVERTED` token from `execute if entity
+@e[type=minecraft:wither_skeleton,...]`; at `all_biomes_chance = 0.0` the
+same box keeps it a skeleton (`OVERWORLD_DARK_KEPT`); Nether conversion
+unchanged — all through `build-slot.sh e2e`.

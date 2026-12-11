@@ -71,6 +71,14 @@ pub fn is_cleaned_drop(kind: &str, drop: &Drop) -> bool {
     is_skeleton_family(kind) && (drop.item == STONE_SWORD || drop.item == BOW)
 }
 
+/// Whether a drop is deleted on death: upstream removes the cleaned drops
+/// only when `Delete Swords` is on (`WSTConfig.java:21`, default true;
+/// `WSTEvents.java:52-56`). With it off, a skeleton-family mob keeps its
+/// stone sword or bow in its drops, exactly as a non-skeleton mob does.
+pub fn is_deleted_drop(kind: &str, drop: &Drop, delete_swords: bool) -> bool {
+    delete_swords && is_cleaned_drop(kind, drop)
+}
+
 /// Removes the cleaned drops in place; returns how many were removed.
 #[cfg(test)]
 pub fn clean_drops(kind: &str, drops: &mut Vec<Drop>) -> usize {
@@ -201,6 +209,9 @@ pub struct Config {
     /// `Give Bows`, default true: a converted skeleton gets a fresh bow in its
     /// main hand (`WSTEvents.java:39-42`).
     pub give_bows: bool,
+    /// `Delete Swords`, default true: stone swords and bows are removed from
+    /// skeleton-family drops on death (`WSTEvents.java:52-56`).
+    pub delete_swords: bool,
 }
 
 impl Default for Config {
@@ -208,6 +219,7 @@ impl Default for Config {
         Config {
             shard_drop_chance: SHARD_DROP_CHANCE,
             give_bows: true,
+            delete_swords: true,
         }
     }
 }
@@ -225,6 +237,14 @@ pub fn parse_config(text: &str) -> Config {
             match value.trim() {
                 "true" => config.give_bows = true,
                 "false" => config.give_bows = false,
+                _ => {}
+            }
+            continue;
+        }
+        if key.trim() == "delete_swords" {
+            match value.trim() {
+                "true" => config.delete_swords = true,
+                "false" => config.delete_swords = false,
                 _ => {}
             }
             continue;
@@ -249,8 +269,10 @@ pub fn format_config(config: &Config) -> String {
          # The chance a wither skeleton without a skull drops a fragment (0..1).\n\
          shard_drop_chance = {}\n\
          # Give a converted skeleton a fresh bow (upstream's Give Bows).\n\
-         give_bows = {}\n",
-        config.shard_drop_chance, config.give_bows
+         give_bows = {}\n\
+         # Remove stone swords and bows from skeleton-family drops (upstream's Delete Swords).\n\
+         delete_swords = {}\n",
+        config.shard_drop_chance, config.give_bows, config.delete_swords
     )
 }
 
@@ -449,6 +471,7 @@ mod tests {
         let config = Config {
             shard_drop_chance: 0.35,
             give_bows: false,
+            delete_swords: false,
         };
         assert_eq!(parse_config(&format_config(&config)), config);
     }
@@ -560,6 +583,48 @@ mod tests {
         assert_eq!(blade_stats_for(STONE_SWORD, stats), None);
         assert_eq!(blade_stats_for("minecraft:iron_sword", stats), None);
         assert_eq!(blade_stats_for("", stats), None);
+    }
+
+    #[test]
+    fn delete_swords_defaults_true_and_parses_like_give_bows() {
+        // `Delete Swords` (`WSTConfig.java:21`, default true) follows the
+        // `Give Bows` parse: an invalid value keeps the default.
+        assert!(Config::default().delete_swords);
+        assert!(parse_config("").delete_swords);
+        assert!(!parse_config("delete_swords = false").delete_swords);
+        assert!(parse_config("delete_swords = true").delete_swords);
+        assert!(parse_config("delete_swords = maybe").delete_swords);
+        assert!(parse_config(&format_config(&Config::default())).delete_swords);
+        assert!(
+            !parse_config(&format_config(&Config {
+                delete_swords: false,
+                ..Config::default()
+            }))
+            .delete_swords
+        );
+    }
+
+    #[test]
+    fn delete_swords_false_keeps_the_fresh_bow_and_true_deletes_it() {
+        // Upstream gates the on-death removal on `Delete Swords`
+        // (`WSTEvents.java:52-56`): false keeps the skeleton family's fresh
+        // bow (and stone sword) in its drops; true deletes both.
+        let fresh_bow = Drop::new(BOW, 1, 0);
+        let fresh_sword = Drop::new(STONE_SWORD, 1, 0);
+        for kind in [SKELETON, WITHER_SKELETON, STRAY, BOGGED] {
+            assert!(is_deleted_drop(kind, &fresh_bow, true), "{kind}");
+            assert!(is_deleted_drop(kind, &fresh_sword, true), "{kind}");
+            assert!(!is_deleted_drop(kind, &fresh_bow, false), "{kind}");
+            assert!(!is_deleted_drop(kind, &fresh_sword, false), "{kind}");
+            assert!(!is_deleted_drop(
+                kind,
+                &Drop::new("minecraft:bone", 1, 0),
+                true
+            ));
+        }
+        // Other mobs keep their drops under either setting.
+        assert!(!is_deleted_drop("minecraft:zombie", &fresh_bow, true));
+        assert!(!is_deleted_drop("minecraft:zombie", &fresh_bow, false));
     }
 
     #[test]

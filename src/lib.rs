@@ -9,7 +9,7 @@
 //! the rules compare. Five moments (six hook methods):
 //!
 //! - `register_configs` + `config_loading`: `config/wstweaks.toml` (`Shard Drop Chance`,
-//!   `Give Bows`), written with its defaults when it is missing.
+//!   `Give Bows`, `Delete Swords`), written with its defaults when it is missing.
 //! - `modify_default_components`: the blade stats (`Durability`, `Attack Damage`,
 //!   `Attack Speed`) from the load's captured settings, written into the three
 //!   blade ids' default components before they are published.
@@ -202,11 +202,19 @@ impl Hooks for Mod {
             return;
         };
         let drops = &mut *event.drops;
-        // Stone swords and bows, damaged or not (`WSTEvents.java:52-56`).
-        drops.retain(|stack| match named_id(ids, stack.item()) {
-            Some(id) => !runtime::is_cleaned_drop(kind, &drop_view(id, stack)),
-            None => true,
-        });
+        // Stone swords and bows, damaged or not, removed only when
+        // `Delete Swords` is on (default true; `WSTEvents.java:52-56`). The
+        // config is read here, in the world phase, through the same
+        // `config_loading` + re-read path as `Give Bows`/`Shard Drop Chance`,
+        // so a value written before launch (or rewritten since) is in force
+        // before this death's loot rolls.
+        let delete_swords = config::current(host).delete_swords;
+        if delete_swords {
+            drops.retain(|stack| match named_id(ids, stack.item()) {
+                Some(id) => !runtime::is_deleted_drop(kind, &drop_view(id, stack), delete_swords),
+                None => true,
+            });
+        }
         // The guaranteed skull: the mark covers a death after the hit, the live weapon and
         // upstream's fireworks rule cover the hit itself.
         let level = host.level(event.context.dimension);

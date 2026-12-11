@@ -9,7 +9,7 @@
 # maintainer approves publishing (campaign ARCHITECTURE.md §8).
 id = "wstweaks"
 name = "Wither Skeleton Tweaks"
-version = "0.2.3"
+version = "0.2.4"
 description = """Nether skeletons and strays become wither skeletons, skeletons drop no bows or stone swords, a wither skeleton without a skull drops a fragment, and the Immolation Blade burns its target for 150 seconds and beheads the skeleton family."""
 authors = ["Brennan Ward", "AdLf0208"]
 # The content API: exact and checked. This package ships carried content (the fragment and

@@ -63,6 +63,16 @@
 #   CONFIGKEYS=1 CONFIG_SELFTEST=1: expects the default 4096 instead
 #                 -> FAIL + EXIT:1 at the max_damage assertion
 # The default leg (no setting files) asserts max_damage 4096 on all three.
+# Delete Swords (0.2.4): upstream `Delete Swords` (default true,
+# `WSTConfig.java:21`) gates the on-death removal of stone swords/bows from
+# skeleton-family drops (`WSTEvents.java:52-56`); the port reads
+# `delete_swords` from `config/wstweaks.toml` through the Give Bows path.
+#   DELETESWORDS=1: writes delete_swords=false before launch, then asserts
+#                 a forced-bow wither skeleton drops its bow (zombie
+#                 differential in reverse) and, flipped back to true, drops
+#                 none
+#   DELETESWORDS=1 DELETE_SELFTEST=1: inverts the bow-drop assertion
+#                 -> FAIL + EXIT:1 there
 set -euo pipefail
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
@@ -91,6 +101,10 @@ ALIAS_SELFTEST=${ALIAS_SELFTEST:-0}
 # launch); CONFIG_SELFTEST=1 inverts its max_damage assertion.
 CONFIGKEYS=${CONFIGKEYS:-0}
 CONFIG_SELFTEST=${CONFIG_SELFTEST:-0}
+# DELETESWORDS=1 runs the Delete Swords leg (delete_swords=false written
+# before launch); DELETE_SELFTEST=1 inverts its bow-drop assertion.
+DELETESWORDS=${DELETESWORDS:-0}
+DELETE_SELFTEST=${DELETE_SELFTEST:-0}
 if [ "$CONTROL" = 1 ]; then
     [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
@@ -361,9 +375,120 @@ configkeys_leg() {
     exit 0
 }
 
+# DELETESWORDS=1: Delete Swords leg. Upstream gates the on-death removal of
+# stone swords/bows from skeleton-family drops on `Delete Swords` (default
+# true; `WSTConfig.java:21`, `WSTEvents.java:52-56`). The port reads
+# `delete_swords` from config/wstweaks.toml through the Give Bows path
+# (register_configs/config_loading + the world-phase re-read), so the value
+# is written before launch and re-read when the file changes. With false a
+# wither skeleton holding a fresh forced bow drops it (the zombie control
+# differential in reverse); flipped back to true it drops none.
+deleteswords_leg() {
+    echo "== deleteswords: delete_swords=false written before launch =="
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = false\n' > "$CONFIG"
+    echo "config before launch:"; cat "$CONFIG"
+    launch "$WORLD"
+    locate_config
+    # The located file is the one the game reads; write the same value there
+    # so the read-back below does not depend on which file `find` picked.
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = false\n' > "$CONFIG"
+    sleep 2
+    ctl command "time set noon" >/dev/null
+    ctl command "weather clear" >/dev/null
+    ctl command "fill -10 63 -10 10 63 10 minecraft:stone" >/dev/null
+    ctl command "fill -10 64 -10 10 72 10 minecraft:air" >/dev/null
+    ctl command "kill @e[type=!player]" >/dev/null
+    ctl tp 0 64 0
+    sleep 1
+    ctl command "execute in minecraft:the_nether run forceload add 0 0" >/dev/null
+    sleep 5
+    ctl command "execute in minecraft:the_nether run fill -8 63 -8 8 63 8 minecraft:stone" >/dev/null
+    ctl command "execute in minecraft:the_nether run fill -8 64 -8 8 70 8 minecraft:air" >/dev/null
+    ctl command "kill @e[type=!player]" >/dev/null
+    ctl tp 0 64 0
+    sleep 1
+
+    # The converted mob itself: a Nether skeleton becomes a wither skeleton
+    # holding the fresh bow Give Bows puts in its hand.
+    echo "== deleteswords: converted wither skeleton holds its fresh bow =="
+    ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 0 64 0" >/dev/null
+    sleep 1
+    out=$(ctl command "execute in minecraft:the_nether if entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4] run say NETHER_CONVERTED")
+    echo "$out"
+    expect NETHER_CONVERTED "$out"
+    equipment=$(ctl command 'execute in minecraft:the_nether run data get entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4,limit=1] equipment')
+    echo "converted equipment: $equipment"
+    case "$equipment" in
+        *minecraft:bow*) ;;
+        *) fail "the converted skeleton has no bow: $equipment" ;;
+    esac
+    ctl command "execute in minecraft:the_nether run kill @e[type=minecraft:wither_skeleton]" >/dev/null
+    sleep 1
+
+    # Zombie differential (baseline): the identical fresh forced bow is kept.
+    echo "== deleteswords: zombie control keeps the identical fresh bow =="
+    ctl command "kill @e[type=minecraft:item]" >/dev/null
+    sleep 1
+    ctl command "summon minecraft:zombie 5 64 0 {$FRESH_BOW,NoAI:1b}" >/dev/null
+    sleep 1
+    ctl command "kill @e[type=minecraft:zombie]" >/dev/null
+    sleep 2
+    control=$(ctl entities 12 item)
+    echo "-- zombie control items:"; echo "$control"
+    n_zombie_bow=$(count_items "$control" minecraft:bow)
+    echo "zombie bow stacks: $n_zombie_bow (want >= 1)"
+    [ "$n_zombie_bow" -ge 1 ] || fail "zombie control dropped no bow, so the equipment drop path is broken here"
+
+    # The assertion under test: with delete_swords=false the wither skeleton
+    # (the converted kind) keeps its fresh forced bow in its drops.
+    echo "== deleteswords: delete_swords=false -> wither skeleton drops its fresh bow =="
+    ctl command "kill @e[type=minecraft:item]" >/dev/null
+    sleep 1
+    ctl command "summon minecraft:wither_skeleton 4 64 0 {$FRESH_BOW,NoAI:1b}" >/dev/null
+    sleep 1
+    ctl command "kill @e[type=minecraft:wither_skeleton]" >/dev/null
+    sleep 2
+    items=$(ctl entities 12 item)
+    echo "-- wither items at delete_swords=false:"; echo "$items"
+    n_bow=$(count_items "$items" minecraft:bow)
+    echo "wither bow stacks at delete_swords=false: $n_bow (want >= 1)"
+    if [ "$DELETE_SELFTEST" = 1 ]; then
+        if [ "$n_bow" -ge 1 ]; then
+            fail "DELETE_SELFTEST: the wither skeleton DID drop its fresh bow ($n_bow stacks) at delete_swords=false, but this leg expects it not to"
+        fi
+        fail "DELETE_SELFTEST: the wither skeleton dropped no bow either way ($n_bow stacks)"
+    fi
+    [ "$n_bow" -ge 1 ] || fail "delete_swords=false did not keep the fresh bow: no minecraft:bow in $items"
+
+    # Flipped back to the default true (the re-read path), the same forced
+    # bow is deleted again: parsed bow stacks 0.
+    echo "== deleteswords: delete_swords=true -> wither skeleton drops no bow =="
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = true\n' > "$CONFIG"
+    sleep 2
+    ctl command "kill @e[type=minecraft:item]" >/dev/null
+    sleep 1
+    ctl command "summon minecraft:wither_skeleton 4 64 0 {$FRESH_BOW,NoAI:1b}" >/dev/null
+    sleep 1
+    ctl command "kill @e[type=minecraft:wither_skeleton]" >/dev/null
+    sleep 2
+    items=$(ctl entities 12 item)
+    echo "-- wither items at delete_swords=true:"; echo "$items"
+    n_bow_true=$(count_items "$items" minecraft:bow)
+    echo "wither bow stacks at delete_swords=true: $n_bow_true (want 0)"
+    [ "$n_bow_true" -eq 0 ] || fail "delete_swords=true still dropped a bow: $items"
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: wstweaks deleteswords (delete_swords=false keeps the fresh bow, zombie differential in reverse; true deletes it)"
+    echo "EXIT:0"
+    exit 0
+}
+
 echo "== launch (world WsTweaksE2E, game $GAME) =="
 if [ "$CONTROL" = 1 ]; then control_leg; fi
 if [ "$CONFIGKEYS" = 1 ]; then configkeys_leg; fi
+if [ "$DELETESWORDS" = 1 ]; then deleteswords_leg; fi
 launch
 locate_config
 ctl command "time set noon"

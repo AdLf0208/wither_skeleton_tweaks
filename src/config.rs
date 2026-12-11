@@ -1,6 +1,6 @@
 //! The port's config file, `config/wstweaks.toml`.
 //!
-//! Upstream reads `Shard Drop Chance` and `Give Bows` from Placebo's config, which NeoForge
+//! Upstream reads `Shard Drop Chance`, `Give Bows` and `Delete Swords` from Placebo's config, which NeoForge
 //! loads through `ModContainer.registerConfig` and announces with `ModConfigEvent.Loading`.
 //! The SDK has the same pair (`register_configs` writes the default file when it is missing,
 //! `config_loading` hands over the text in the Config phase), so this module holds only the
