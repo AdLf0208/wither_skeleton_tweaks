@@ -1171,3 +1171,164 @@ files under `assets/`/`data/`, `src/{lib,runtime,config}.rs`, `uses.json`). No `
   components).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Recut to pin 11cd443 (2026-12-11): version 0.2.1, in-game leg closed
+
+Old-pin evidence above (pins `1d63e0a`/`0b14f8a`, the retired-format legs, and the
+2026-11-18 SDK migration) is **historical**: its package named the retired
+`0b14f8ac…` pin whose SDK assets answer 404, so 0.2.0 was frozen and unbuildable.
+This slice re-cuts the same flat package at the campaign pin
+**11cd4438f756aa5ed1fb90802dfde0cf7a9e38be** + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` as **0.2.1**. Class/tier unchanged:
+`content`/`logic`, MIT rank 0. Evidence:
+`ports/_shared/evidence/wstweaks/repin-11cd443/` (plus refreshed top-level
+`sdk-*.log`). No publishing in this slice (orchestrator appends to the retained PR).
+
+### Repin
+
+`bash ports/tools/repin-port.sh wstweaks --bump patch --print-diff` (exit 0,
+`repin-dry-run.log`), then `--apply` (exit 0, `repin-apply.log`): manifest
+`version` 0.2.0 → **0.2.1**, `[native] horizon` `0b14f8ac…` → `11cd4438…`
+(mixins pin unchanged, already `e59da909…`), per-port `.horizon/sdk` restaged
+from `ports/_shared/sdk/11cd443/`, retired `.horizon/cache/0b14f8a…` removed.
+`Cargo.toml`'s crate `version` was synced 0.2.0 → 0.2.1 to match the manifest
+(the tree's other recuts keep the two equal; not identity, but the packed
+`Cargo.toml` then reads the shipped version). **`src/runtime.rs` is unchanged**:
+sha256 `47027d76449ebca917655fa255750fe951db8dc29d32400331adb03304982a58`
+before and after, and the same bytes inside the package (`sdk-sha256.txt`).
+No additive-API glue fix was forced: `src/lib.rs`/`src/config.rs` compile,
+clippy and test clean against the 11cd443 API unchanged, and the launcher
+`native-build` compiled the mod with no edits. There is therefore no
+TDD-red-first defect fix to record; the only code-adjacent changes are the
+manifest/Cargo version lines and the `tools/e2e.sh` harness migration below.
+`README.md`'s e2e/fits lines were corrected after the first package build and
+the package was rebuilt (see Package).
+
+### Ladder (all through `ports/tools/build-slot.sh`, `CARGO_INCREMENTAL=0` by the runner)
+
+| step | exit | evidence |
+|---|---|---|
+| `cargo fmt --check` | 0 | `repin-11cd443/sdk-fmt.log` (`fmt=0`) |
+| `cargo clippy --all-targets -- -D warnings` | 0 | `sdk-clippy.log` (0 warnings; remote-forwarded) |
+| `cargo test` | 0 | `sdk-test.log`: 9 passed / 0 failed (re-run after the Cargo version sync) |
+| `cargo horizon-mod build` ×2 (local, `rm -f Cargo.lock` first) | 0, byte-identical (`cmp` clean) | `sdk-build.log` |
+| `cargo horizon-mod check wstweaks.hmod` (+`--json`) | 0 | `sdk-check.log` |
+| `cargo horizon-mod fits wstweaks.hmod --build 11cd4438…` | 0 (`11cd443  made for`) | `sdk-fits.log` |
+| `python3 ports/tools/verify-sdk-package.py wstweaks` | 0 (1/1) | package/runtime/R9/tests/clippy/check/fits/skills all ok |
+
+Two harness/tooling notes, both recorded honestly rather than hidden:
+`fits --build nightly` fails at this pin (`Nightly nightly has no SDK …
+channel/nightly/sdk.json`, exit 2, in `sdk-check-fits.log`); the full-sha form
+above is the working invocation and is what `README.md` now shows. The first
+`build-slot.sh run` attempt (relative `cd ports/wstweaks`, remote-forwarded)
+failed `cd: ports/wstweaks: No such file or directory` because the remote
+runner already starts in the port directory; the absolute-path form used for
+every green run works on both boxes.
+
+### Package
+
+Final delivered `ports/wstweaks/wstweaks.hmod`: **27,080 B**, 32 entries, no
+packed `Cargo.lock`, sha256
+`9e5cc1c7efe2766821b0faee94057ae56e3bdee8d30eb29420a91d199aeaa577`
+(`sdk-sha256.txt`). It differs from the retired-pin 0.2.0 (26,954 B,
+`3e9b3e82…`) by the pin/version identity, the Cargo version sync and the
+`README.md` harness lines. The launcher game below was built from the same
+`src/`+`assets/`+`data/` bytes (the README-only delta, 26,954→27,080 B in the
+archive, cannot change game behaviour); the delivered archive is the re-cut
+one and `verify-sdk-package` confirms it matches the tree.
+
+### In-game leg (launcher-built game, pin 11cd443) — the no-in-game-run gap is closed
+
+`tools/e2e.sh` no longer refuses without `LEGACY_HARNESS=1`. The retired
+`.hnmod` staging harness (staged `target/horizon-cargo` game + `--dev-mod
+content/`, `EMBEDDED` embedded-content legs) is replaced by the launcher
+route, following `ports/tools/launcher-game.sh`:
+
+```sh
+ports/tools/launcher-game.sh build wstweaks --rebuild   # exit 0, native-11cd443-58ef1904692b
+eval "$(ports/tools/launcher-game.sh env wstweaks)"     # GAME/CTL/CONTROL_GAME/RES/SOCK
+ports/tools/build-slot.sh e2e --job recut-wstweaks --port ports/wstweaks -- \
+    bash ports/wstweaks/tools/e2e.sh                    # BUILD_LOCAL=1 in these runs
+```
+
+`launcher-build.log` records `native build … on 11cd443: wstweaks 0.2.1`
+(compiled in 11 s against the prebuilt game; no `src/` edit was needed).
+The scenario and every assertion are the slice-1/2 ones verbatim; only the
+harness edges changed (launch without `--dev-mod`, `GAME` required from the
+launcher export, the registered config file located after launch, and the
+embedded-content control replaced by a `CONTROL_GAME` leg on the same
+Nightly without the package). `SELFTEST=1` (alias `NEGATIVE=1`) inverts the
+conversion assertion. One harness bug was found by the first control run and
+fixed before the green legs: the control branch reused the main leg's
+`WANT_CONVERTED` polarity backwards (normal control wrongly expected
+conversion, `FAIL: SELFTEST control… EXIT:1`); the branch now keys on the
+inverted leg explicitly. That failed first control transcript was overwritten
+by the genuine re-run below, not edited.
+
+| leg | log | verdict | parsed values |
+|---|---|---|---|
+| default (modded game) | `repin-11cd443/e2e-default.log` | `PASS` + `EXIT:0` | `NETHER_CONVERTED`, `STRAY_CONVERTED`, `OVERWORLD_KEPT`; converted equipment `{mainhand: {count: 1, id: "minecraft:bow"}}`; inventory `fragment=1 blade=1`; zombie control dropped its identical fresh bow (`minecraft:bow`), three wither skeletons dropped none (bones/coal/fragments only, radius 8 and 12); `fragments at chance 1: 2` (2 stacks: count 1 + count 2, i.e. all three mobs), `fragments at chance 0: 0`; `Give Bows=false` converted mob bare of a bow (`mainhand: minecraft:stone_sword`); blade golem `100.0 -> 96.38400268554688 -> 92.38400268554688` vs wooden sword `100.0 -> 99.15392303466795 -> 99.15392303466795`; ordinary skeleton death dropped no skull, blade kill dropped `minecraft:skeleton_skull` |
+| `SELFTEST=1` (modded) | `repin-11cd443/e2e-selftest.log` | `FAIL: NEGATIVE: the Nether skeleton converted…` + `EXIT:1` | fails at the conversion assertion as designed, proving it is not vacuous |
+| `CONTROL=1` (same Nightly, no package) | `repin-11cd443/e2e-control.log` | `PASS` + `EXIT:0` | `CONTROL_SKELETON_KEPT`, no wither skeleton at the summon point; `control inventory: fragment=0 blade=0 stick=1` |
+| `CONTROL=1 SELFTEST=1` | `repin-11cd443/e2e-control-selftest.log` | `FAIL: SELFTEST control…` + `EXIT:1` | inverted control expectation fails on the package-free game, as designed |
+
+The historical four legs (default / NEGATIVE / EMBEDDED / EMBEDDED+NEGATIVE
+at pin `1d63e0a`, top-level `e2e-*.log`) remain on disk unchanged and still
+pass `check-e2e-logs.py`; the EMBEDDED pair's distinction no longer exists
+(content and code are one `.hmod`, compiled into the launcher game), which is
+why the new four legs are default / SELFTEST / CONTROL / CONTROL+SELFTEST.
+These are headless runs (no screenshot, no visual claim); all assertions are
+parsed `ctl` replies (chat tokens, `entities`, `inventory` counts, `data get
+entity … equipment`, mob health), not pixel counts.
+
+**Spawn-stage deviation, re-recorded with fresh evidence.** Conversion still
+runs in `mob_spawned` (post-add: discard + re-spawn), **not**
+`FinalizeSpawnEvent` — upstream converts during spawn finalisation, so this
+port also converts `/summon` (every conversion leg above drives `/summon` and
+converts). The replacement is a new entity (the converted skeleton's fresh
+bow comes from `set_equipment`, not from preserving the original's NBT), so
+name/passengers/persistence/goals are still lost. This slice does not claim
+`FinalizeSpawnEvent` conversion; the deviation is the port behaviour the
+fresh legs above prove.
+
+**Stale-log check.** `find ports/_shared/evidence/wstweaks -size 0` returns
+nothing: there are no 0-byte logs in this port's evidence dir to regenerate
+or rename-preserve. Historical logs were left byte-unchanged; new logs were
+copied (`cp`) from the script's own `/tmp/opencode/wstweaks-e2e-*.log`
+transcripts, never hand-edited.
+
+### Coverage / gaps after this slice
+
+Tested in game at 11cd443: Nether skeleton+stray conversion, Overworld
+control, `Give Bows` true/false equipment, drop cleanup (zombie differential),
+fragment at chance 1/0, both items giveable, blade fire differential,
+blade beheading vs ordinary death, package-free control. Still open, unchanged
+by this recut (exact lines in §"Gaps after the migration" above): spawn stage
+(`mob_spawned` post-add, `/summon` converts — re-proven above); modded
+skeleton subclasses match by the four vanilla ids only; blade alias ids
+`blaze_blade`/`lava_blade` cannot be declared; config keys `Durability`,
+`Attack Damage`, `Attack Speed`, `Delete Swords`, `Convert All Biomes` not
+modelled; no log surface; Immolation Blade stats stay content components; the
+blade's own kill is still unlabelled `minecraft:fireworks` (mark + kill path,
+outcome matches).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+Re-audit the **spawn-stage** gap at pin 11cd443 — exact line: "**Spawn stage.**
+Upstream converts during `FinalizeSpawnEvent`; the SDK's `finalize_spawn` hands a
+read-only `UnspawnedMobRef` … it cannot change the entity type … The conversion
+therefore still runs in `mob_spawned` (post-add) and removes/re-spawns the mob,
+which also converts `/summon`". First grep the 11cd443 SDK surface
+(`ports/_shared/sdk/11cd443/api-source/`, `surface.json`) for any
+`finalize_spawn`/spawn-replacement surface that can change an unspawned mob's
+type or preserve its NBT; stop with `blocked(<symbol>)` naming the missing
+surface if there is none (a measured stop is a complete result). If a surface
+exists, move conversion there (conversion tier `logic` still fits: one server
+event, no new content) and prove it in game with
+`ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 0 64 0 {CustomName:'\"WsProbe\"',PersistenceRequired:1b}"`,
+asserting via `ctl command '… data get entity @e[type=minecraft:wither_skeleton,…] CustomName'`
+that the converted mob kept the name — the assertion the current
+discard-and-respawn path would fail — plus the `SELFTEST=1` inverted leg and
+the package-free `CONTROL=1` leg, all through `build-slot.sh e2e`.

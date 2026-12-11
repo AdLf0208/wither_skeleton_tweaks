@@ -16,7 +16,7 @@
 #    falling after the hit) while a wooden sword does not. A blade kill beheads
 #    a skeleton (a guaranteed skeleton skull) while `/kill` does not.
 #
-#   tools/e2e.sh            # uses the fast build under target/horizon-cargo
+#   tools/e2e.sh            # GAME/CTL from a launcher-built game (see below)
 #
 # Notes on the commands used:
 #  * Horizon keeps one level in place at a time; `execute in minecraft:the_nether`
@@ -27,47 +27,50 @@
 #  * The item NBT is 26.3's ItemStack codec: `equipment:{mainhand:{id,count,
 #    components:{"minecraft:damage":N}}}` and `drop_chances:{mainhand:N}`;
 #    `HandItems`/`HandDropChances` are the old format and are ignored.
-#  * The content folder is loaded with `--dev-mod`; without it the fragment is
-#    not registered and the blade does not exist.
+#  * The package is compiled into the game by the launcher; without it the
+#    fragment/blade ids are unknown and no conversion happens.
 #
-# Default run: the game loads `content/` as a dev mod.
-# EMBEDDED=1: the game is launched with **only the native bundle** (no
-# `--dev-mod`) and the content comes from the bundle's embedded copy
-# (`mixins/<id>/data/…`, the AE2 pattern). The run also checks the file the
-# helper wrote, and CONTROL=1 (default with EMBEDDED) first launches the same
-# binary with `.horizon-cache` unusable, where the item ids must be unknown.
+# Harness (pin 11cd443 recut, 2026-12-11): build + export the game first, then
+# run this script through the slot registry:
+#   ports/tools/launcher-game.sh build wstweaks --rebuild
+#   eval "$(ports/tools/launcher-game.sh env wstweaks)"
+#   ports/tools/build-slot.sh e2e --job recut-wstweaks --port ports/wstweaks -- \
+#       bash ports/wstweaks/tools/e2e.sh
+# `env` exports GAME/CTL (the launcher-built pair), CONTROL_GAME (the same
+# Nightly without the package) and RES. The scenario below is the retire-format
+# scenario kept verbatim except for the harness edges (launch, config
+# discovery, the control leg); every assertion is unchanged.
+#   default:      full scenario on GAME -> PASS + EXIT:0
+#   SELFTEST=1:   asserts the Nether skeleton did NOT convert -> FAIL + EXIT:1
+#   CONTROL=1:    mini scenario on CONTROL_GAME (no package): the Nether
+#                 skeleton stays a skeleton and the wstweaks ids are absent
+#                 -> PASS + EXIT:0 (with SELFTEST=1: FAIL + EXIT:1)
 set -euo pipefail
-
-# RETIRED HARNESS (2026-11-18). This script drove the `.hnmod` staging build
-# (`target/horizon-cargo/fast/horizon-client` plus `--dev-mod content/`). The SDK
-# migration retired both halves: a native `.hmod` is compiled into a game by the
-# launcher (`horizon-launcher native-build . --trust-native-code`), which is not
-# installed on this machine, and there is no `content/` folder any more (the
-# content is inside the package). The scenario and every assertion below are
-# kept verbatim as the behaviour's proof and as the script to port onto
-# `GAME=<launcher-built horizon-client>`; set `LEGACY_HARNESS=1` to run it
-# against a staging build that still exists.
-if [ "${LEGACY_HARNESS:-0}" != 1 ]; then
-    echo "retired: the .hnmod staging harness is gone (see notes.md, 'Migration to the SDK format')" >&2
-    echo "EXIT:1"
-    exit 1
-fi
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/wstweaks
-# The control binary is shared at the campaign pin; the game is this port's build.
-CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-1d63e0a5/horizon-ctl}
-GAME=${GAME:-$PORT/target/horizon-cargo/fast/horizon-client}
+# GAME/CTL/CONTROL_GAME/RES come from `launcher-game.sh env wstweaks`. CTL
+# falls back to the shared pair at this pin (protocol-identical); GAME has no
+# fallback, because only the launcher-built game carries this package.
+CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-11cd443/horizon-ctl}
+GAME=${GAME:-}
+CONTROL_GAME=${CONTROL_GAME:-}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
 SOCK=${SOCK:-/tmp/opencode/wstweaks-e2e.sock}
 LOG=${LOG:-/tmp/opencode/wstweaks-e2e.log}
-CONTENT=${CONTENT:-$PORT/content}
-# NEGATIVE=1 keeps the scenario but expects the Nether skeleton NOT to be
-# converted: the run MUST fail at that assertion, proving it is not vacuous.
+# NEGATIVE=1 / SELFTEST=1 keeps the scenario but expects the Nether skeleton
+# NOT to be converted: the run MUST fail at that assertion, proving it is not
+# vacuous.
 NEGATIVE=${NEGATIVE:-0}
+SELFTEST=${SELFTEST:-0}
+[ "$SELFTEST" = 1 ] && NEGATIVE=1
 [ "$NEGATIVE" = 1 ] && WANT_CONVERTED=0 || WANT_CONVERTED=1
-EMBEDDED=${EMBEDDED:-0}
-CONTROL=${CONTROL:-$EMBEDDED}
+# CONTROL=1 runs the mini leg on CONTROL_GAME (the same Nightly, no package).
+CONTROL=${CONTROL:-0}
+if [ "$CONTROL" = 1 ]; then
+    [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
+    GAME=$CONTROL_GAME
+fi
 WORLD=WsTweaksE2E
 CONTROL_WORLD=WsTweaksControl
 
@@ -75,9 +78,8 @@ mkdir -p "$(dirname "$LOG")"
 exec > >(tee "$LOG") 2>&1
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; exit 1; }
-[ -x "$GAME" ] || { echo "missing horizon-client: $GAME" >&2; exit 1; }
+[ -n "$GAME" ] && [ -x "$GAME" ] || { echo "missing game: GAME='${GAME:-}' — build it first: ports/tools/launcher-game.sh build wstweaks --rebuild && eval \"\$(ports/tools/launcher-game.sh env wstweaks)\"" >&2; exit 1; }
 [ -d "$RES/assets" ] || { echo "missing prepared resources: $RES" >&2; exit 1; }
-[ -f "$CONTENT/horizon-mod.toml" ] || { echo "missing content mod: $CONTENT" >&2; exit 1; }
 command -v jq >/dev/null || { echo "missing jq" >&2; exit 1; }
 
 SCRATCH=$(mktemp -d /tmp/opencode/wstweaks-home.XXXXXX)
@@ -162,85 +164,95 @@ launch() { # launch [WORLD]
     # every run.
     local args=(--game "$GAME" --world "$world" --seed 20261105 --creative --headless --wait
                 --game-dir "$SCRATCH/game" --resources "$RES")
-    if [ "$EMBEDDED" = 1 ]; then
-        echo "  launch: no --dev-mod; the bundle carries its own content" >&2
-    else
-        args+=(--dev-mod "$CONTENT")
-    fi
+    # No --dev-mod: the package is compiled into GAME (or absent, for the
+    # CONTROL_GAME leg); content and code travel in the one .hmod.
     "$CTL" --socket "$SOCK" launch "${args[@]}"
     ctl wait-ready 120
 }
 
-# The `.horizon-cache` folder the helper writes into is relative to the game's
-# working directory; accept either the scratch root or the `--game-dir` game
-# folder, so the check does not depend on the launcher's cwd choice.
-cache_file() { # cache_file <name>
-    local name=$1 path
-    for path in "$SCRATCH/.horizon-cache/$name" "$SCRATCH/game/.horizon-cache/$name"; do
-        if [ -f "$path" ]; then printf '%s' "$path"; return 0; fi
-    done
-    return 1
+# The game's registered Server config file: the launcher game writes the
+# mod's default `wstweaks.toml` when the world loads (register_configs), under
+# the world-determined config root, not necessarily the pre-created
+# $SCRATCH/game/config path. The lazy re-read phases below rewrite the file
+# the game actually reads (host.config_files()), so locate it after launch.
+locate_config() {
+    sleep 2
+    local found
+    found=$(find "$SCRATCH/game" -name 'wstweaks.toml' -type f 2>/dev/null | head -1)
+    if [ -n "$found" ]; then
+        CONFIG=$found
+    fi
+    echo "config file in force: $CONFIG"
+    [ -f "$CONFIG" ] && cat "$CONFIG" || true
 }
 
-# The control for EMBEDDED=1: the same binary (every hook is in it) with the
-# embedded content made unavailable — `.horizon-cache` is a plain file, so the
-# helper can neither compare nor write its content file and falls back to
-# `Continue`. Both carried item ids must then be unknown; if they resolve, the
-# run proves nothing about the embedded file.
+# CONTROL=1: the same Nightly without the package (CONTROL_GAME). The Nether
+# skeleton must stay a skeleton, no wither skeleton may appear at the summon
+# point, and both wstweaks ids must be absent from the inventory (a vanilla
+# stick still lands, so the give path itself works). SELFTEST=1 inverts the
+# conversion expectation and MUST fail here.
 control_leg() {
-    echo "== control: the same game with no embedded content file =="
-    rm -rf "$SCRATCH/.horizon-cache" "$SCRATCH/game/.horizon-cache"
-    mkdir -p "$SCRATCH/game"
-    : > "$SCRATCH/.horizon-cache"
-    : > "$SCRATCH/game/.horizon-cache"
+    echo "== control: CONTROL_GAME without the package =="
     launch "$CONTROL_WORLD"
+    locate_config
     ctl command "time set noon" >/dev/null
     ctl command "weather clear" >/dev/null
-    local reply
-    reply=$(ctl command "give @s wstweaks:immolation_blade" 2>&1 || true)
-    echo "  blade give reply: $(tr -d '\n' <<<"$reply" | cut -c1-200)"
-    reply=$(ctl command "give @s wstweaks:fragment" 2>&1 || true)
-    echo "  fragment give reply: $(tr -d '\n' <<<"$reply" | cut -c1-200)"
-    ctl command "give @s minecraft:stick" >/dev/null
-    ctl wait 4 >/dev/null
-    ctl inventory | jq -e '[.hotbar[], .main[] | select(.item == "wstweaks:immolation_blade" or .item == "wstweaks:fragment")] | length == 0' >/dev/null \
-        || fail "the control game has a wstweaks item, so the content did not come from the embedded file"
-    ctl inventory | jq -e '[.hotbar[], .main[] | select(.item == "minecraft:stick")] | length >= 1' >/dev/null \
-        || fail "the control game cannot even give a vanilla item: the check is not a valid control"
-    [ -f "$SCRATCH/.horizon-cache" ] || fail "the control's .horizon-cache was replaced: the helper wrote its content"
-    echo "  without the embedded file: no wstweaks item, a vanilla stick still lands"
-    ctl quit >/dev/null 2>&1 || true
-    # The next launch reuses the scratch home and the game folder: wait until
-    # this game is gone so its exit cannot race the main run's content write.
-    for _ in $(seq 1 60); do
-        ctl state >/dev/null 2>&1 || break
-        sleep 0.5
-    done
-    rm -f "$SCRATCH/.horizon-cache" "$SCRATCH/game/.horizon-cache"
-}
-
-# EMBEDDED=1: the bundle must have written its content out at startup, byte for
-# byte the delivered content mod.
-embedded_content_check() {
-    local cache
-    for _ in $(seq 1 20); do
-        cache=$(cache_file wstweaks-embedded-content.hmod) && break
-        sleep 0.5
-    done
-    if [ -z "${cache:-}" ] || [ ! -f "$cache" ]; then
-        echo "  no embedded content written; cache locations seen:" >&2
-        find "$SCRATCH" -maxdepth 3 -name '.horizon-cache' -o -maxdepth 3 -name '*embedded-content.hmod' 2>/dev/null | head -5 >&2
-        fail "the bundle did not write its embedded content into .horizon-cache/"
+    ctl command "fill -10 63 -10 10 63 10 minecraft:stone" >/dev/null
+    ctl command "fill -10 64 -10 10 72 10 minecraft:air" >/dev/null
+    ctl command "kill @e[type=!player]" >/dev/null
+    ctl tp 0 64 0
+    sleep 1
+    ctl command "execute in minecraft:the_nether run forceload add 0 0" >/dev/null
+    sleep 5
+    ctl command "execute in minecraft:the_nether run fill -8 63 -8 8 63 8 minecraft:stone" >/dev/null
+    ctl command "execute in minecraft:the_nether run fill -8 64 -8 8 70 8 minecraft:air" >/dev/null
+    ctl command "kill @e[type=!player]" >/dev/null
+    ctl tp 0 64 0
+    sleep 1
+    ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 0 64 0" >/dev/null
+    sleep 1
+    kept=$(ctl command "execute in minecraft:the_nether if entity @e[type=minecraft:skeleton,x=0,y=64,z=0,distance=..4] run say CONTROL_SKELETON_KEPT")
+    echo "$kept"
+    converted=$(ctl command "execute in minecraft:the_nether if entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4] run say CONTROL_CONVERTED")
+    echo "$converted"
+    # WANT_CONVERTED=0 is the SELFTEST/NEGATIVE inverted leg: there the
+    # expectation is conversion, which the package-free game cannot meet.
+    if [ "$WANT_CONVERTED" = 0 ]; then
+        case "$converted" in
+            *CONTROL_CONVERTED*) ;;
+            *) fail "SELFTEST control: the Nether skeleton did not convert, but this leg expects it to: $converted" ;;
+        esac
+    else
+        expect CONTROL_SKELETON_KEPT "$kept"
+        case "$converted" in
+            *CONTROL_CONVERTED*) fail "control game converted the skeleton, so CONTROL_GAME carries the package" ;;
+        esac
     fi
-    cmp -s "$cache" "$PORT/content/wstweaks.hmod" \
-        || fail "the embedded content differs from content/wstweaks.hmod"
-    echo "  embedded content: $(wc -c < "$cache" | tr -d ' ') B at $cache, identical to content/wstweaks.hmod"
+    ctl give minecraft:stick 1 >/dev/null || fail "control: cannot give a vanilla stick"
+    ctl give wstweaks:fragment 1 >/dev/null 2>&1 || true
+    ctl give wstweaks:immolation_blade 1 >/dev/null 2>&1 || true
+    sleep 1
+    inv=$(ctl inventory)
+    echo "$inv"
+    n_frag=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:fragment"] // 0)')
+    n_blade=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:immolation_blade"] // 0)')
+    n_stick=$(printf '%s' "$inv" | jq -r '(.counts["minecraft:stick"] // 0)')
+    echo "control inventory: fragment=$n_frag blade=$n_blade stick=$n_stick"
+    [ "$n_frag" -eq 0 ] && [ "$n_blade" -eq 0 ] || fail "the control game has a wstweaks item, so it is not package-free"
+    [ "$n_stick" -ge 1 ] || fail "the control game cannot even give a vanilla item: the check is not a valid control"
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: wstweaks control (no package): Nether skeleton unconverted, wstweaks items absent"
+    echo "EXIT:0"
+    exit 0
 }
 
-echo "== launch (world WsTweaksE2E) =="
+echo "== launch (world WsTweaksE2E, game $GAME) =="
 if [ "$CONTROL" = 1 ]; then control_leg; fi
 launch
-if [ "$EMBEDDED" = 1 ]; then embedded_content_check; fi
+locate_config
 ctl command "time set noon"
 ctl command "weather clear"
 ctl command "difficulty normal"
@@ -488,5 +500,5 @@ sleep 2
 trap - EXIT
 rm -rf "$SCRATCH" 2>/dev/null || true
 echo "done: nether skeleton + stray converted, overworld skeleton kept, items giveable, fragment chance 1 -> drop / chance 0 -> none, blade burns but wooden sword does not, blade kill beheads a skeleton"
-echo "PASS: wstweaks slice 2 (conversion with a fresh bow and Give Bows=false bare, cleanup, fragment chance 1/0, blade fire differential, blade beheading)"
+echo "PASS: wstweaks recut 11cd443 (conversion with a fresh bow and Give Bows=false bare, cleanup, fragment chance 1/0, blade fire differential, blade beheading)"
 echo "EXIT:0"
