@@ -361,6 +361,46 @@ pub fn format_config(config: &Config) -> String {
     )
 }
 
+/// The resolved config values one diagnostic line names: every key in
+/// `config/wstweaks.toml`, so an operator reading the game log sees the values
+/// in force without opening the file.
+fn config_values(config: &Config) -> String {
+    format!(
+        "shard_drop_chance={}, give_bows={}, delete_swords={}, \
+         convert_all_biomes={}, all_biomes_chance={}",
+        config.shard_drop_chance,
+        config.give_bows,
+        config.delete_swords,
+        config.convert_all_biomes,
+        config.all_biomes_chance
+    )
+}
+
+/// The diagnostic for the config read `config_loading` hands over: the file
+/// and every value it resolved to. The host's `console_log` prefixes the line
+/// with `[wstweaks] `, so the line itself starts at `config`.
+pub fn config_load_line(file: &str, config: &Config) -> String {
+    format!("config {file} loaded ({})", config_values(config))
+}
+
+/// The diagnostic for a mid-session re-read of the config file: the same
+/// shape as [`config_load_line`] with the values now in force.
+pub fn config_reload_line(file: &str, config: &Config) -> String {
+    format!("config {file} re-read ({})", config_values(config))
+}
+
+/// Whether observing `current_millis` after `previous_millis` should log a
+/// re-read: only an actual change after the first sync. The first look after
+/// a load syncs `None -> Some` silently (that is the load itself, already
+/// logged), and an unchanged mtime is the per-event look that must stay
+/// silent, so a death or spawn with no edit never logs.
+pub fn should_log_config_re_read(
+    previous_millis: Option<u64>,
+    current_millis: Option<u64>,
+) -> bool {
+    previous_millis.is_some() && previous_millis != current_millis
+}
+
 /// Whether a roll in `[0, 1)` passes `chance`. Upstream uses `<=`
 /// (`WSTLootModifier.java:45`), so a roll of exactly 0 passes chance 0.
 pub fn shard_roll_passes(chance: f32, roll: f32) -> bool {
@@ -825,13 +865,28 @@ mod tests {
         assert!(parse_config("convert_all_biomes = true").convert_all_biomes);
         assert!(!parse_config("convert_all_biomes = maybe").convert_all_biomes);
         assert_eq!(parse_config("").all_biomes_chance, 0.15);
-        assert_eq!(parse_config("all_biomes_chance = 0.5").all_biomes_chance, 0.5);
-        assert_eq!(parse_config("all_biomes_chance = 0.0").all_biomes_chance, 0.0);
+        assert_eq!(
+            parse_config("all_biomes_chance = 0.5").all_biomes_chance,
+            0.5
+        );
+        assert_eq!(
+            parse_config("all_biomes_chance = 0.0").all_biomes_chance,
+            0.0
+        );
         // Invalid values keep the default, as `shard_drop_chance` does;
         // finite out-of-range values clamp to 0..=1 (upstream range 0..1).
-        assert_eq!(parse_config("all_biomes_chance = nope").all_biomes_chance, 0.15);
-        assert_eq!(parse_config("all_biomes_chance = 2.0").all_biomes_chance, 1.0);
-        assert_eq!(parse_config("all_biomes_chance = -1").all_biomes_chance, 0.0);
+        assert_eq!(
+            parse_config("all_biomes_chance = nope").all_biomes_chance,
+            0.15
+        );
+        assert_eq!(
+            parse_config("all_biomes_chance = 2.0").all_biomes_chance,
+            1.0
+        );
+        assert_eq!(
+            parse_config("all_biomes_chance = -1").all_biomes_chance,
+            0.0
+        );
         let config = Config {
             convert_all_biomes: true,
             all_biomes_chance: 0.75,
@@ -842,6 +897,59 @@ mod tests {
             parse_config(&format_config(&Config::default())),
             Config::default()
         );
+    }
+
+    #[test]
+    fn config_load_line_names_the_file_and_every_value_in_force() {
+        // The load line (host-prefixed `[wstweaks] ` by `console_log`) names the
+        // file it read and the resolved value of every key, defaults included.
+        assert_eq!(
+            config_load_line("wstweaks.toml", &Config::default()),
+            "config wstweaks.toml loaded (shard_drop_chance=1, give_bows=true, \
+             delete_swords=true, convert_all_biomes=false, all_biomes_chance=0.15)"
+        );
+        let config = Config {
+            shard_drop_chance: 0.25,
+            give_bows: false,
+            delete_swords: false,
+            convert_all_biomes: true,
+            all_biomes_chance: 0.5,
+        };
+        assert_eq!(
+            config_load_line("wstweaks.toml", &config),
+            "config wstweaks.toml loaded (shard_drop_chance=0.25, give_bows=false, \
+             delete_swords=false, convert_all_biomes=true, all_biomes_chance=0.5)"
+        );
+    }
+
+    #[test]
+    fn config_reload_line_names_the_new_values_not_the_load_ones() {
+        // A mid-session edit logs a re-read line with the values now in force,
+        // in the same shape as the load line apart from the verb.
+        let config = Config {
+            shard_drop_chance: 0.5,
+            ..Config::default()
+        };
+        let line = config_reload_line("wstweaks.toml", &config);
+        assert_eq!(
+            line,
+            "config wstweaks.toml re-read (shard_drop_chance=0.5, give_bows=true, \
+             delete_swords=true, convert_all_biomes=false, all_biomes_chance=0.15)"
+        );
+        assert_ne!(line, config_load_line("wstweaks.toml", &config));
+    }
+
+    #[test]
+    fn only_a_changed_mtime_after_the_first_sync_logs_a_re_read() {
+        // No spam: the first world-phase look after `config_loading` syncs the
+        // mtime (None -> Some) silently, and an unchanged mtime never logs.
+        assert!(!should_log_config_re_read(None, None));
+        assert!(!should_log_config_re_read(None, Some(100)));
+        assert!(!should_log_config_re_read(Some(100), Some(100)));
+        // A changed mtime (an edit, or the file vanishing) logs exactly once --
+        // the caller records the new mtime, so the next look is silent again.
+        assert!(should_log_config_re_read(Some(100), Some(200)));
+        assert!(should_log_config_re_read(Some(100), None));
     }
 
     #[test]

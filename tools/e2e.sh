@@ -86,6 +86,17 @@
 #                it too; in the open at noon (raw 15) chance 1.0 keeps it
 #   ALLBIOMES=1 ALLBIOMES_SELFTEST=1: inverts the dark-conversion assertion
 #                -> FAIL + EXIT:1 there
+# Log surface (0.2.6): config reads/re-reads log one `[wstweaks]` line each
+# through `Messages::console_log` (fidelity change 5). The load line queues in
+# `config_loading` (Config phase) and drains at `server_started`; a mid-session
+# edit logs its re-read line when the next spawn/death re-reads the file.
+#   LOGSURFACE=1: writes distinctive values before launch, asserts the exact
+#                loaded line and, after a mid-session edit + one summon, the
+#                exact re-read line in the game log (parsed, quoted verbatim);
+#                exactly two [wstweaks] lines total (no per-event spam)
+#   LOGSURFACE=1 LOGSURFACE_SELFTEST=1: inverts the re-read assertion
+#                -> FAIL + EXIT:1 there
+# The CONTROL leg also asserts its game log holds zero `[wstweaks]` lines.
 set -euo pipefail
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
@@ -123,6 +134,10 @@ DELETE_SELFTEST=${DELETE_SELFTEST:-0}
 # ALLBIOMES_SELFTEST=1 inverts its dark-conversion assertion.
 ALLBIOMES=${ALLBIOMES:-0}
 ALLBIOMES_SELFTEST=${ALLBIOMES_SELFTEST:-0}
+# LOGSURFACE=1 runs the config-logging leg (distinctive values before launch,
+# mid-session edit after); LOGSURFACE_SELFTEST=1 inverts its re-read assertion.
+LOGSURFACE=${LOGSURFACE:-0}
+LOGSURFACE_SELFTEST=${LOGSURFACE_SELFTEST:-0}
 if [ "$CONTROL" = 1 ]; then
     [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
@@ -316,6 +331,13 @@ control_leg() {
     echo "control probe CustomName reply: $probe_name"
     expect WsProbe "$probe_name"
     ctl command "execute in minecraft:the_nether run kill @e[type=minecraft:skeleton]"
+    # Log surface (0.2.6): the package-free game's log holds no [wstweaks] line.
+    echo "== control: game log holds zero [wstweaks] lines =="
+    clog="$SCRATCH/game/logs/latest.log"
+    [ -f "$clog" ] || fail "control game log missing: $clog"
+    n_wst=$(grep -a -c '\[wstweaks\]' "$clog" || true)
+    echo "control [wstweaks] log lines: $n_wst (want 0)"
+    [ "$n_wst" = 0 ] || fail "the package-free control game logged $n_wst [wstweaks] lines, so it is not package-free: $(grep -a '\[wstweaks\]' "$clog" | head -3)"
     ctl quit >/dev/null 2>&1 || true
     sleep 2
     trap - EXIT
@@ -621,11 +643,83 @@ allbiomes_leg() {
     exit 0
 }
 
+# LOGSURFACE=1: config logging leg. Distinctive values are written before
+# launch; the load line must appear in the game log (drained at
+# server_started) naming exactly those values. A mid-session edit plus one
+# summon (mob_spawned re-reads the config) must add exactly one re-read line
+# naming the new values, and nothing else may log: two [wstweaks] lines total.
+logsurface_leg() {
+    echo "== logsurface: distinctive config values written before launch =="
+    printf 'shard_drop_chance = 0.25\ngive_bows = false\ndelete_swords = false\nconvert_all_biomes = true\nall_biomes_chance = 0.5\n' > "$CONFIG"
+    echo "config before launch:"; cat "$CONFIG"
+    launch "$WORLD"
+    locate_config
+    # Deliberately no rewrite of the located file here (unlike the other legs):
+    # a rewrite would itself be a mid-session edit and log a re-read line.
+    sleep 2
+    ctl command "time set noon" >/dev/null
+    ctl command "weather clear" >/dev/null
+    ctl command "fill -10 63 -10 10 63 10 minecraft:stone" >/dev/null
+    ctl command "fill -10 64 -10 10 72 10 minecraft:air" >/dev/null
+    ctl command "kill @e[type=!player]" >/dev/null
+    ctl tp 0 64 0
+    sleep 1
+
+    GAMELOG="$SCRATCH/game/logs/latest.log"
+    [ -f "$GAMELOG" ] || fail "logsurface: game log missing: $GAMELOG"
+    echo "-- [wstweaks] game-log lines after boot:"
+    grep -a '\[wstweaks\]' "$GAMELOG" || true
+    load_line='config wstweaks.toml loaded (shard_drop_chance=0.25, give_bows=false, delete_swords=false, convert_all_biomes=true, all_biomes_chance=0.5)'
+    n_load=$(grep -a -c -F "$load_line" "$GAMELOG" || true)
+    echo "logsurface load lines: $n_load (want 1)"
+    [ "$n_load" = 1 ] || fail "logsurface: want exactly 1 load line naming the launched values, got $n_load"
+
+    # Mid-session edit (shard_drop_chance 0.25 -> 0.5), then one summon: the
+    # spawn's config re-read is the moment the new values are logged.
+    echo "== logsurface: mid-session edit shard_drop_chance=0.5, then one summon =="
+    # Atomic write (tmp + rename): a truncating `>` bumps the mtime twice
+    # (truncate, then write) and an ambient spawn between the two logged a
+    # duplicate re-read (measured in the first selftest run: 2 identical
+    # lines in one second). One rename, one mtime, one line.
+    printf 'shard_drop_chance = 0.5\ngive_bows = false\ndelete_swords = false\nconvert_all_biomes = true\nall_biomes_chance = 0.5\n' > "$CONFIG.logsurface-tmp"
+    mv "$CONFIG.logsurface-tmp" "$CONFIG"
+    sleep 2
+    ctl command "summon minecraft:skeleton 3 64 0" >/dev/null
+    sleep 2
+
+    echo "-- [wstweaks] game-log lines after the edit + summon:"
+    grep -a '\[wstweaks\]' "$GAMELOG" || true
+    reload_line='config wstweaks.toml re-read (shard_drop_chance=0.5, give_bows=false, delete_swords=false, convert_all_biomes=true, all_biomes_chance=0.5)'
+    n_reload=$(grep -a -c -F "$reload_line" "$GAMELOG" || true)
+    n_total=$(grep -a -c '\[wstweaks\]' "$GAMELOG" || true)
+    echo "logsurface re-read lines: $n_reload (want 1); total [wstweaks] lines: $n_total (want 2)"
+    if [ "$LOGSURFACE_SELFTEST" = 1 ]; then
+        if [ "$n_reload" -ge 1 ]; then
+            fail "LOGSURFACE_SELFTEST: the re-read line DID appear ($n_reload), but this leg expects it not to"
+        fi
+        fail "LOGSURFACE_SELFTEST: the re-read line did not appear either way ($n_reload)"
+    fi
+    [ "$n_reload" = 1 ] || fail "logsurface: want exactly 1 re-read line naming the edited values, got $n_reload"
+    [ "$n_total" = 2 ] || fail "logsurface: want exactly 2 [wstweaks] log lines total (load + re-read, no per-event spam), got $n_total"
+    load_ln=$(grep -a -n -F "$load_line" "$GAMELOG" | head -1 | cut -d: -f1)
+    reload_ln=$(grep -a -n -F "$reload_line" "$GAMELOG" | head -1 | cut -d: -f1)
+    echo "logsurface log line numbers: load=$load_ln re-read=$reload_ln (want load < re-read)"
+    [ "$load_ln" -lt "$reload_ln" ] || fail "logsurface: the load line ($load_ln) is not before the re-read line ($reload_ln)"
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: wstweaks logsurface (boot load line + mid-session re-read line in the game log, exactly 2 [wstweaks] lines)"
+    echo "EXIT:0"
+    exit 0
+}
+
 echo "== launch (world WsTweaksE2E, game $GAME) =="
 if [ "$CONTROL" = 1 ]; then control_leg; fi
 if [ "$CONFIGKEYS" = 1 ]; then configkeys_leg; fi
 if [ "$DELETESWORDS" = 1 ]; then deleteswords_leg; fi
 if [ "$ALLBIOMES" = 1 ]; then allbiomes_leg; fi
+if [ "$LOGSURFACE" = 1 ]; then logsurface_leg; fi
 launch
 locate_config
 ctl command "time set noon"

@@ -10,7 +10,8 @@
 //!
 //! - `register_configs` + `config_loading`: `config/wstweaks.toml` (`Shard Drop Chance`,
 //!   `Give Bows`, `Delete Swords`, `Convert All Biomes`, `All Biomes Chance`), written with
-//!   its defaults when it is missing.
+//!   its defaults when it is missing; the read and each mtime re-read log one
+//!   `[wstweaks]` line (the load line drains at `server_started`).
 //! - `modify_default_components`: the blade stats (`Durability`, `Attack Damage`,
 //!   `Attack Speed`) from the load's captured settings, written into the three
 //!   blade ids' default components before they are published.
@@ -32,8 +33,8 @@ use mod_api::{
     self, ConfigKind, ConfigLoadingEvent, DataLoadContext, EntityRef, EntityTypeKey, EquipmentSlot,
     Hooks, Host, HostSide, HurtEnemyEvent, ItemKey, ItemPart, ItemStack, LightLayer,
     LootDropsEvent, MobSpawnedEvent, ModifyDefaultComponentsEvent, RandomSource,
-    RegisterConfigsEvent, Registrar,
-    RegistrationContext, ServerHost, SpawnReason,
+    RegisterConfigsEvent, Registrar, RegistrationContext, ServerHost, ServerStartedEvent,
+    SpawnReason,
 };
 
 /// How far a just-spawned mob may be from `mob_spawned`'s position and still be the one it
@@ -123,10 +124,20 @@ impl Hooks for Mod {
 
     /// The game read a config: ours it is `wstweaks`, parse it. Every mod hears every config,
     /// so the id is checked; `Client` and `Common` load once, `Server` before each world.
+    /// The load's diagnostic line queues here (`config::loaded`): this hook runs in
+    /// the Config phase, where the World-only `console_log` may not run.
     fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
         if event.config.mod_id == MOD_ID {
             config::loaded(&event.config.text);
         }
+    }
+
+    /// The worlds are open and the first tick has not run: the one boot moment in
+    /// the World phase, where the queued config-load line is written to the log
+    /// (`config::current` drains it). A boot with no mob event in between still
+    /// logs the values in force.
+    fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
+        let _ = config::current(&*host);
     }
 
     /// The game's default components for an item are about to be published:
