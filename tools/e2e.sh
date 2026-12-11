@@ -50,6 +50,19 @@
 # Blade alias ids (0.2.2): `wstweaks:blaze_blade`/`lava_blade` give into the
 # inventory, and a NoAI iron golem hit with blaze_blade ignites (health keeps
 # falling) like the canonical blade.
+# Blade config keys (0.2.3): registered settings `durability`/`attack_damage`/
+# `attack_speed` (upstream `Durability`/`Attack Damage`/`Attack Speed`,
+# `WSTConfig.java:23-25`, marked [Requires Restart]) are captured by
+# `DataLoadContext` at the load boundary and written through
+# `modify_default_components`. The setting files live under
+# `<game-dir>/horizon-mods/.horizon-mod-data/wstweaks/<key>` and must be
+# written before launch.
+#   CONFIGKEYS=1: writes durability=50/attack_damage=30/attack_speed=-3.5
+#                 before launch, then asserts parsed max_damage 50 on all
+#                 three blade ids -> PASS + EXIT:0
+#   CONFIGKEYS=1 CONFIG_SELFTEST=1: expects the default 4096 instead
+#                 -> FAIL + EXIT:1 at the max_damage assertion
+# The default leg (no setting files) asserts max_damage 4096 on all three.
 set -euo pipefail
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
@@ -74,6 +87,10 @@ SELFTEST=${SELFTEST:-0}
 CONTROL=${CONTROL:-0}
 # ALIAS_SELFTEST=1 inverts only the blaze_blade fire assertion below.
 ALIAS_SELFTEST=${ALIAS_SELFTEST:-0}
+# CONFIGKEYS=1 runs the blade-stat settings leg (settings written before
+# launch); CONFIG_SELFTEST=1 inverts its max_damage assertion.
+CONFIGKEYS=${CONFIGKEYS:-0}
+CONFIG_SELFTEST=${CONFIG_SELFTEST:-0}
 if [ "$CONTROL" = 1 ]; then
     [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
@@ -159,6 +176,12 @@ mob_id_near() { # mob_id_near <type without namespace> <radius>
 mob_health() { # mob_health <type without namespace>
     ctl entities 10 "$1" 2>/dev/null | jq -r --arg t "minecraft:$1" \
         '[.entities[] | select(.type == $t) | .health] | first // empty' || true
+}
+# Parsed max_damage / durability_left of the first stack of an item in an
+# inventory reply (hotbar/main/armor slots).
+stack_field() { # stack_field <json> <item id> <field>
+    printf '%s' "$1" | jq -r --arg i "$2" --arg f "$3" \
+        '[(.hotbar[]?), (.main[]?), (.armor[]?)] | map(select(.item == $i)) | first | .[$f] // empty'
 }
 health_lt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 < b + 0) }'; }
 health_eq() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 == b + 0) }'; }
@@ -270,8 +293,77 @@ control_leg() {
     exit 0
 }
 
+# CONFIGKEYS=1: blade stat settings leg. The three setting files are written
+# before launch (the load boundary captures them; `WSTConfig.java:23-25`
+# marks these keys [Requires Restart] upstream, and the hook does not replay
+# on world open). All three blade ids must then report parsed max_damage 50.
+configkeys_leg() {
+    echo "== configkeys: blade stat settings written before launch =="
+    local sd="$SCRATCH/game/horizon-mods/.horizon-mod-data/wstweaks"
+    mkdir -p "$sd"
+    printf '50' > "$sd/durability"
+    printf '30.0' > "$sd/attack_damage"
+    printf -- '-3.5' > "$sd/attack_speed"
+    echo "setting files: durability=$(cat "$sd/durability") attack_damage=$(cat "$sd/attack_damage") attack_speed=$(cat "$sd/attack_speed")"
+    launch "$WORLD"
+    ctl command "time set noon" >/dev/null
+    ctl give wstweaks:immolation_blade 1 >/dev/null || fail "configkeys: cannot give immolation_blade"
+    ctl give wstweaks:blaze_blade 1 >/dev/null || fail "configkeys: cannot give blaze_blade"
+    ctl give wstweaks:lava_blade 1 >/dev/null || fail "configkeys: cannot give lava_blade"
+    ctl give minecraft:wooden_sword 1 >/dev/null || fail "configkeys: cannot give the control sword"
+    sleep 1
+    inv=$(ctl inventory)
+    echo "$inv"
+    local want=50
+    [ "$CONFIG_SELFTEST" = 1 ] && want=4096
+    local id md dl
+    for id in wstweaks:immolation_blade wstweaks:blaze_blade wstweaks:lava_blade; do
+        md=$(stack_field "$inv" "$id" max_damage)
+        dl=$(stack_field "$inv" "$id" durability_left)
+        echo "configkeys $id: max_damage=$md durability_left=$dl (want $want)"
+        [ "$md" = "$want" ] || fail "configkeys: $id max_damage is '$md', want '$want' (durability_left='$dl')"
+        [ "$dl" = "$want" ] || fail "configkeys: $id durability_left is '$dl', want '$want'"
+    done
+    # Control: a wooden sword keeps its own vanilla max_damage (59), so the
+    # 50 above is the mod's write, not a parsing artefact.
+    md=$(stack_field "$inv" minecraft:wooden_sword max_damage)
+    echo "configkeys control wooden_sword: max_damage=$md (want 59)"
+    [ "$md" = "59" ] || fail "configkeys: control wooden_sword max_damage is '$md', want 59"
+    # Attack damage/speed readback if the surface exposes the stack's
+    # components; otherwise record the measured limit (parsed inventory
+    # carries no attribute_modifiers).
+    ctl select wstweaks:immolation_blade >/dev/null || fail "configkeys: cannot select the blade"
+    sleep 1
+    sel=$(ctl command "data get entity @s SelectedItem" || true)
+    echo "configkeys SelectedItem data: $sel"
+    case "$sel" in
+        *attribute_modifiers*)
+            case "$sel" in
+                *attack_damage*30*) ;;
+                *) fail "configkeys: SelectedItem carries attribute_modifiers but no attack_damage 30: $sel" ;;
+            esac
+            case "$sel" in
+                *attack_speed*-3.5*) ;;
+                *) fail "configkeys: SelectedItem carries attribute_modifiers but no attack_speed -3.5: $sel" ;;
+            esac
+            echo "configkeys attack readback: attack_damage 30 and attack_speed -3.5 parsed from SelectedItem"
+            ;;
+        *)
+            echo "configkeys attack readback: MEASURED LIMIT - SelectedItem reply carries no attribute_modifiers (stacks are saved as their difference from the defaults); attack_damage/attack_speed writes are proven by the unit rules and the shared component-map write, durability is the in-game parsed assertion"
+            ;;
+    esac
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: wstweaks configkeys (durability=50 -> parsed max_damage 50 on all three blade ids, wooden sword control 59)"
+    echo "EXIT:0"
+    exit 0
+}
+
 echo "== launch (world WsTweaksE2E, game $GAME) =="
 if [ "$CONTROL" = 1 ]; then control_leg; fi
+if [ "$CONFIGKEYS" = 1 ]; then configkeys_leg; fi
 launch
 locate_config
 ctl command "time set noon"
@@ -361,6 +453,14 @@ lava=$(printf '%s' "$inv" | jq -r '(.counts["wstweaks:lava_blade"] // 0)')
 [ "$blaze" -ge 1 ] || fail "wstweaks:blaze_blade is missing from the inventory"
 [ "$lava" -ge 1 ] || fail "wstweaks:lava_blade is missing from the inventory"
 echo "inventory: fragment=$fragments blade=$blades blaze_blade=$blaze lava_blade=$lava"
+# Blade stat keys, default leg: no setting files were written, so every blade
+# id reports the upstream default max_damage 4096 in the parsed inventory.
+for bid in wstweaks:immolation_blade wstweaks:blaze_blade wstweaks:lava_blade; do
+    bmd=$(stack_field "$inv" "$bid" max_damage)
+    bdl=$(stack_field "$inv" "$bid" durability_left)
+    echo "default blade $bid: max_damage=$bmd durability_left=$bdl (want 4096)"
+    [ "$bmd" = "4096" ] || fail "default config: $bid max_damage is '$bmd', want 4096"
+done
 
 echo "== drop cleanup: fresh undamaged bow is not dropped =="
 # Control: a zombie (not skeleton family) keeps the identical fresh bow, so

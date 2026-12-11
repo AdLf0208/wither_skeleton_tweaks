@@ -4,10 +4,12 @@ Ported from **Wither Skeleton Tweaks** (mod id `wstweaks`, MIT; Modrinth
 `wither-skeleton-tweaks`) for Minecraft Java 1.21.1 NeoForge. Local-only port.
 
 Status: `ported` — conversion, drop cleanup, the skull-fragment item and its
-`Shard Drop Chance` config, and the Immolation Blade (content + hit path and
-its `blaze_blade`/`lava_blade` alias ids as distinct content items, 0.2.2) are
+`Shard Drop Chance` config, the Immolation Blade (content + hit path and
+its `blaze_blade`/`lava_blade` alias ids as distinct content items, 0.2.2),
+and its three blade stat keys modelled at the load boundary (0.2.3) are
 implemented and verified. Remaining gaps are recorded below (the blade's
-fireworks damage source labelling and non-modelled config keys).
+fireworks damage source labelling and the unmodelled `Delete Swords` /
+`Convert All Biomes` keys).
 
 Campaign pin: Horizon `1d63e0a5a37a7a708eb0b32b49bf0dfeb28ed8a9`, horizon-mixins
 `5a64af938ec86b00d53d16a408aabc0038fb3e57`, `game.rs` SHA-256
@@ -1170,11 +1172,11 @@ files under `assets/`/`data/`, `src/{lib,runtime,config}.rs`, `uses.json`). No `
   alias (one entry under two ids) is still absent at 11cd443, but each id is declared with
   the blade's components and the blade Part is attached to all three keys.
 - **Config keys** other than `Shard Drop Chance` and `Give Bows`: `Durability`,
-  `Attack Damage`, `Attack Speed` are fixed content components; `Delete Swords` and
-  `Convert All Biomes` are not modelled (defaults true / false).
+  `Attack Damage` and `Attack Speed` are modelled since 0.2.3 as load-boundary
+  settings written through `modify_default_components` (see §"Blade config keys
+  at 11cd443" below); `Delete Swords`, `Convert All Biomes` and
+  `All Biomes Chance` are not modelled (defaults true / false / 0.15).
 - **No log surface**: the config read and its reloads are silent (fidelity change 5).
-- **Immolation Blade stats** stay content components (the runtime cannot change item
-  components).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
 
@@ -1474,18 +1476,109 @@ re-ran green inside the default/control legs).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Blade config keys at 11cd443 (2026-12-11): load-boundary settings, version 0.2.3
+
+Gate first at pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (full log:
+`ports/_shared/evidence/wstweaks/configkeys-11cd443/grep-surface.log`). The
+typed surface is present: `Hooks::modify_default_components` is a `collect`
+hook (`out = "components"`, `context = "data_load"`, version 2, side both;
+`crates/horizon-mod-vocab/src/hooks/modify_default_components.rs:13-22`),
+asked once per item after registries freeze and before the owning load
+publishes immutable defaults; readers and datapack reloads do not replay it.
+The generated event is `ModifyDefaultComponentsEvent { item: &str,
+components: &mut Map<String, Value> }` (port SDK
+`mod_api_generated.rs:11947-11952`), dispatched from
+`horizon_world::item_defaults::native_modify_default_components`
+(`item_defaults.rs:136-142`, applied per entry in `apply_native:213-241`).
+
+| Key (upstream) | Default / range (`WSTConfig.java:23-25`) | Component written | Verdict |
+|---|---|---|---|
+| `Durability` | int 4096, 1..=65536 | `minecraft:max_damage` | **present** |
+| `Attack Damage` | float 11, 1..=4096 (a modifier; real damage +1) | `minecraft:attribute_modifiers[attack_damage].amount` | **present** |
+| `Attack Speed` | float -2, -4096..=4096 (a modifier) | `minecraft:attribute_modifiers[attack_speed].amount` | **present** |
+
+Upstream reads all three at config load and bakes them into the blade tier
+at construction (`WitherSkeletonTweaks.java:29`), each marked
+`[Unsynced] [Requires Restart]` — the load-boundary timing above is the
+typed equivalent. The values therefore arrive through the load's captured
+settings, not `config/wstweaks.toml`: `DataLoadContext::setting(mod_id, key)`
+reads the snapshot captured at the load boundary
+(`native_load_context.rs:51-86,287-458` — one trimmed file per key under
+`<game-dir>/horizon-mods/.horizon-mod-data/<mod_id>/<key>`, via
+`Game::mod_data_root()`), and the startup item-data load shares the
+registration snapshot while later loads capture fresh settings
+(`item_data_load.rs:72-86`). The Server config file's `config_loading` is a
+world-start moment, after that first publish. `Delete Swords`,
+`Convert All Biomes` and `All Biomes Chance` gate behaviour, not default
+components, so this surface does not trivially cover them; they stay
+unmodelled (no scope creep).
+
+**TDD.** The first red attempt in this slice's log was only a `--locked`
+lock-file error (no `Cargo.lock` exists by design); it was superseded by a
+genuine RED run: 15 errors (`E0425`/`E0433`, `BladeStats`,
+`blade_stats_from_settings`, `blade_stats_for` missing), `TEST_EXIT=101`
+(`sdk-test-red.log`). GREEN added the pure rules beside the alias census:
+`BladeStats` (defaults 4096 / 11.0 / -2.0), `blade_stats_from_settings`
+(absent, non-numeric, non-finite or out-of-range keeps that key's default;
+the other keys are unaffected) and `blade_stats_for` (the three blade ids
+only). The standalone suite is **14 passed** (was 10). Glue:
+`modify_default_components` in `src/lib.rs` reads the three settings,
+gates on `blade_stats_for(event.item, …)`, then writes `max_damage` and
+sets (or appends, in the content's shape) the two modifier amounts. The
+content declarations are unchanged: they remain the defaults the hook
+overwrites.
+
+**Package 0.2.3** (`horizon-mod.toml` + `Cargo.toml` 0.2.2 → 0.2.3):
+`ports/wstweaks/wstweaks.hmod` **32,526 B**, 38 entries, no packed
+`Cargo.lock`, sha256
+`56b0800f3f9c58824f558af4281fc73018aae7cca453966487716de471c791bf`;
+build ×2 byte-identical (`cmp` clean), `check` and
+`fits --build 11cd4438…` exit 0 (`11cd443  made for`);
+`verify-sdk-package.py wstweaks` exit 0 (1/1). Ladder through
+`build-slot.sh` with `BUILD_LOCAL` unset for fmt/clippy/test
+(remote-forwarded) and `BUILD_LOCAL=1` scoped to the package
+build/check/fits lease and every e2e lease (the recut pattern; `e2e.sh`
+also names `/home/adlf/...` paths, so those legs stay local regardless):
+fmt `--check` exit 0, clippy `--all-targets -D warnings` exit 0, test
+**14 passed / 0 failed** (`configkeys-11cd443/sdk-*.log`, refreshed to the
+top-level `sdk-*.log`; one intermediate fmt diff on the import wrapping
+was fixed locally and re-checked clean, `sdk-fmt-check.log`).
+
+**In game** (launcher-built game `native-11cd443-f27e5ae29417`, wstweaks
+0.2.3, `launcher-build.log`; legs through `build-slot.sh e2e`, headless —
+no screenshot/visual claim; all assertions parsed `ctl` replies):
+
+| leg | log (`configkeys-11cd443/`) | verdict | parsed values |
+|---|---|---|---|
+| `CONFIGKEYS=1` (durability `50`, attack_damage `30.0`, attack_speed `-3.5` written before launch) | `e2e-configkeys.log` | PASS + EXIT:0 | `max_damage=50 durability_left=50` on all three blade ids; wooden-sword control `max_damage=59`; SelectedItem reply `{"count": 1, "id": "wstweaks:immolation_blade"}` — no `attribute_modifiers` (stacks save as their difference from the defaults), so the attack readback is a **measured limit**: damage/speed writes are proven by the unit rules and the same component-map write in the same hook call, durability is the in-game parsed assertion |
+| `CONFIGKEYS=1 CONFIG_SELFTEST=1` | `e2e-configkeys-selftest.log` | FAIL + EXIT:1 | `FAIL: configkeys: wstweaks:immolation_blade max_damage is '50', want '4096'` — the assertion can fail |
+| default | `e2e-default.log` | PASS + EXIT:0 | no setting files: `max_damage=4096` on all three blade ids; recut + spawn-stage probe + alias phases unchanged (`NETHER_CONVERTED`, fragments 1 → 2 stacks / 0 → 0, probe CustomName did NOT survive, blaze_blade golem `100.0 -> 96.38400268554688 -> 92.38400268554688`) |
+| `SELFTEST=1` | `e2e-selftest.log` | FAIL + EXIT:1 | `FAIL: NEGATIVE: the Nether skeleton converted…` |
+| `ALIAS_SELFTEST=1` | `e2e-alias-selftest.log` | FAIL + EXIT:1 | `FAIL: ALIAS_SELFTEST: blaze_blade DID ignite the golem…` |
+| `CONTROL=1` (no package) | `e2e-control.log` | PASS + EXIT:0 | `control give blaze_blade reply: {"error":"unknown item wstweaks:blaze_blade"}`; `fragment=0 blade=0 blaze_blade=0 lava_blade=0 stick=1`; probe name survives |
+| `CONTROL=1 SELFTEST=1` | `e2e-control-selftest.log` | FAIL + EXIT:1 | `FAIL: SELFTEST control…` as designed |
+
+Coverage for this family: blade config keys — `tested` for durability
+(configured 50 vs default 4096 vs vanilla-sword control 59, all three ids,
+selftest inversion, package-free refusal); attack damage/speed — written
+by the same hook call and unit-proven, in-game stack readback
+`blocked` by the difference-from-defaults encoding (measured limit above,
+not claimed). Spawn-stage stays `blocked(UnspawnedMobEdits::set_kind)`
+(its probe leg re-ran green inside the default/control legs).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-Unmodelled blade config keys — exact gap line: "**Config keys** other than
-`Shard Drop Chance` and `Give Bows`: `Durability`, `Attack Damage`,
-`Attack Speed` are fixed content components; `Delete Swords` and
+Model `Delete Swords` — exact gap line: "**Config keys** other than
+`Shard Drop Chance` and `Give Bows`: … `Delete Swords` and
 `Convert All Biomes` are not modelled (defaults true / false)"
-(§"Gaps after the migration" above; `REPIN-AUDIT.md` §3 already found the
-route: `native_modify_default_components`, API 79). First gate at the current
-pin for that helper's typed equivalent, then model the three blade stat keys
-in `config/wstweaks.toml` through it for all three blade ids. Tier stays
-`logic`. In-game assertion that proves it: with `durability = 50` in the
-config, `ctl give wstweaks:immolation_blade 1` shows the stack's
-`max_damage`/`durability_left` at 50 in the parsed inventory reply (default
-4096 without the key, CONTROL/config-off differential), with the package-free
-CONTROL leg refusing the id — all through `build-slot.sh e2e`.
+(§"Gaps after the migration" above; upstream default true,
+`WSTConfig.java:21`, consumed by the drop cleanup in `WSTEvents.java:52-56`).
+It fits the existing modelled-key path (`config/wstweaks.toml` through
+`register_configs`/`config_loading` + the world-phase re-read, like
+`Give Bows`), tier `logic`. In-game assertion that proves it: with
+`delete_swords = false` in the config, a wither skeleton holding a fresh
+bow drops it (the zombie-control differential in reverse: same forced
+bow, kept), and with the default `true` it drops none — all through
+`build-slot.sh e2e`, which already force-equips the test mobs.

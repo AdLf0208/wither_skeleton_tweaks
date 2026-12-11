@@ -6,10 +6,13 @@
 //!
 //! The pure rules live in [`runtime`] and are unit-tested by `cargo test`; this file is the
 //! glue only — the one `impl Hooks`, the Immolation Blade's [`ItemPart`] and the item keys
-//! the rules compare. Four moments (five hook methods):
+//! the rules compare. Five moments (six hook methods):
 //!
 //! - `register_configs` + `config_loading`: `config/wstweaks.toml` (`Shard Drop Chance`,
 //!   `Give Bows`), written with its defaults when it is missing.
+//! - `modify_default_components`: the blade stats (`Durability`, `Attack Damage`,
+//!   `Attack Speed`) from the load's captured settings, written into the three
+//!   blade ids' default components before they are published.
 //! - `mob_spawned`: a skeleton or stray that spawned in the Nether becomes a wither skeleton.
 //! - `loot_drops`: skeleton weapons are removed, a blade kill guarantees its skull, and a
 //!   wither skeleton without a skull drops the fragment.
@@ -24,9 +27,10 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use mod_api::{
-    self, ConfigKind, ConfigLoadingEvent, EntityRef, EntityTypeKey, EquipmentSlot, Hooks, Host,
-    HostSide, HurtEnemyEvent, ItemKey, ItemPart, ItemStack, LootDropsEvent, MobSpawnedEvent,
-    RandomSource, RegisterConfigsEvent, Registrar, RegistrationContext, ServerHost, SpawnReason,
+    self, ConfigKind, ConfigLoadingEvent, DataLoadContext, EntityRef, EntityTypeKey, EquipmentSlot,
+    Hooks, Host, HostSide, HurtEnemyEvent, ItemKey, ItemPart, ItemStack, LootDropsEvent,
+    MobSpawnedEvent, ModifyDefaultComponentsEvent, RandomSource, RegisterConfigsEvent, Registrar,
+    RegistrationContext, ServerHost, SpawnReason,
 };
 
 /// How far a just-spawned mob may be from `mob_spawned`'s position and still be the one it
@@ -119,6 +123,31 @@ impl Hooks for Mod {
     fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
         if event.config.mod_id == MOD_ID {
             config::loaded(&event.config.text);
+        }
+    }
+
+    /// The game's default components for an item are about to be published:
+    /// for the three blade ids, write the configured blade stats into the
+    /// default map (`Durability` → `minecraft:max_damage`, `Attack Damage` /
+    /// `Attack Speed` → the two `minecraft:attribute_modifiers` amounts;
+    /// upstream `WSTConfig.java:23-25`, `[Requires Restart]`). The values are
+    /// the load's captured settings, read once here; every other item keeps
+    /// its published defaults untouched.
+    fn modify_default_components(
+        &self,
+        context: &dyn DataLoadContext,
+        event: &mut ModifyDefaultComponentsEvent<'_>,
+    ) {
+        let durability = context.setting(MOD_ID, "durability");
+        let attack_damage = context.setting(MOD_ID, "attack_damage");
+        let attack_speed = context.setting(MOD_ID, "attack_speed");
+        let stats = runtime::blade_stats_from_settings(
+            durability.as_deref(),
+            attack_damage.as_deref(),
+            attack_speed.as_deref(),
+        );
+        if let Some(stats) = runtime::blade_stats_for(event.item, stats) {
+            apply_blade_stats(event.components, stats);
         }
     }
 
@@ -274,6 +303,64 @@ fn skull_key(ids: &Ids, skull: &str) -> Option<ItemKey> {
         runtime::SKELETON_SKULL => Some(ids.skeleton_skull),
         _ => None,
     }
+}
+
+/// Writes the blade stats into one blade item's default component map: the
+/// durability as `minecraft:max_damage`, and damage/speed as the amounts of
+/// the two attribute modifiers the content declares (a missing modifier is
+/// appended in the content's shape, so the write also holds if the carried
+/// item ever loses one).
+fn apply_blade_stats(
+    components: &mut mod_api::serde_json::Map<String, mod_api::serde_json::Value>,
+    stats: runtime::BladeStats,
+) {
+    components.insert(
+        "minecraft:max_damage".into(),
+        mod_api::serde_json::json!(stats.durability),
+    );
+    let modifiers = components
+        .entry("minecraft:attribute_modifiers")
+        .or_insert_with(|| mod_api::serde_json::json!([]));
+    let Some(modifiers) = modifiers.as_array_mut() else {
+        return;
+    };
+    set_modifier_amount(
+        modifiers,
+        "minecraft:attack_damage",
+        "minecraft:base_attack_damage",
+        stats.attack_damage,
+    );
+    set_modifier_amount(
+        modifiers,
+        "minecraft:attack_speed",
+        "minecraft:base_attack_speed",
+        stats.attack_speed,
+    );
+}
+
+/// Sets one attribute modifier's `amount` in a default-component modifier
+/// list, appending the modifier in the content's shape when it is absent.
+fn set_modifier_amount(
+    modifiers: &mut Vec<mod_api::serde_json::Value>,
+    kind: &str,
+    id: &str,
+    amount: f32,
+) {
+    for modifier in modifiers.iter_mut() {
+        if modifier.get("type") == Some(&mod_api::serde_json::json!(kind))
+            && modifier.get("id") == Some(&mod_api::serde_json::json!(id))
+        {
+            modifier["amount"] = mod_api::serde_json::json!(amount);
+            return;
+        }
+    }
+    modifiers.push(mod_api::serde_json::json!({
+        "type": kind,
+        "amount": amount,
+        "id": id,
+        "operation": "add_value",
+        "slot": "mainhand",
+    }));
 }
 
 /// The runtime's view of a dropped stack.

@@ -16,6 +16,7 @@ allowed, but never published without the maintainer's approval
 | Stone swords and bows are removed from every skeleton-family drop, damaged or not | `WSTEvents.java:52-56` |
 | A wither skeleton that drops no skull drops `wstweaks:fragment`, gated by `Shard Drop Chance` | `WSTLootModifier.java:44-48` |
 | The Immolation Blade ignites its target for 150 s and beheads the skeleton family (guaranteed skull) | `ImmolationBladeItem.java:19-32` |
+| The blade's stats are configurable (`durability`/`attack_damage`/`attack_speed` setting files, written before launch; invalid or out-of-range values keep the upstream defaults) | `WSTConfig.java:23-25` |
 
 ## Layout
 
@@ -24,7 +25,7 @@ wstweaks.hmod            the delivered package (built by `cargo horizon-mod buil
 horizon-mod.toml         the only manifest: id, version, api = "0.2", [native] pins
 Cargo.toml               one crate; depends only on horizon-mod-api from .horizon/sdk/
 src/lib.rs               the one `impl Hooks`, the blade's `ItemPart`, the item keys
-src/runtime.rs           the pure rules and their 10 tests — no mod_api types
+src/runtime.rs           the pure rules and their 14 tests — no mod_api types
 src/config.rs            config/wstweaks.toml through the host's config service
 assets/wstweaks/         item definitions, models, textures, lang
 data/wstweaks/           item declarations, recipes, creative tab

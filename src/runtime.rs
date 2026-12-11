@@ -107,6 +107,78 @@ pub fn is_blade_item(id: &str) -> bool {
     BLADE_ITEM_IDS.contains(&id)
 }
 
+/// The blade's configurable stats (upstream's `blades` config section,
+/// `WSTConfig.java:23-25`): `Durability` (default 4096, range 1..=65536),
+/// `Attack Damage` (default 11, range 1..=4096; a modifier, so the real
+/// damage is always 1 higher) and `Attack Speed` (default -2, range
+/// -4096..=4096; a modifier). Upstream marks all three `[Requires Restart]`.
+///
+/// These are read at the load boundary, not from `config/wstweaks.toml`:
+/// the game asks each mod to modify the blade's default components once per
+/// item after registries freeze and before the defaults are published
+/// (upstream writes them into the blade's tier at construction,
+/// `WitherSkeletonTweaks.java:29`), so the values arrive as the load's
+/// captured settings (`DataLoadContext::setting`) and a later config-file
+/// edit cannot replay the event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BladeStats {
+    /// `Durability`: the blade stack's `minecraft:max_damage`.
+    pub durability: u32,
+    /// `Attack Damage`: the `minecraft:attack_damage` modifier amount.
+    pub attack_damage: f32,
+    /// `Attack Speed`: the `minecraft:attack_speed` modifier amount.
+    pub attack_speed: f32,
+}
+
+impl Default for BladeStats {
+    fn default() -> Self {
+        BladeStats {
+            durability: 4096,
+            attack_damage: 11.0,
+            attack_speed: -2.0,
+        }
+    }
+}
+
+/// The configured blade stats from the load's captured settings, one raw
+/// value per key (`durability`, `attack_damage`, `attack_speed`). An absent,
+/// non-numeric, non-finite or out-of-range value keeps that key's upstream
+/// default; the other keys are unaffected.
+pub fn blade_stats_from_settings(
+    durability: Option<&str>,
+    attack_damage: Option<&str>,
+    attack_speed: Option<&str>,
+) -> BladeStats {
+    let mut stats = BladeStats::default();
+    if let Some(value) = durability
+        && let Ok(value) = value.trim().parse::<i64>()
+        && (1..=65536).contains(&value)
+    {
+        stats.durability = value as u32;
+    }
+    if let Some(value) = attack_damage
+        && let Ok(value) = value.trim().parse::<f32>()
+        && value.is_finite()
+        && (1.0..=4096.0).contains(&value)
+    {
+        stats.attack_damage = value;
+    }
+    if let Some(value) = attack_speed
+        && let Ok(value) = value.trim().parse::<f32>()
+        && value.is_finite()
+        && (-4096.0..=4096.0).contains(&value)
+    {
+        stats.attack_speed = value;
+    }
+    stats
+}
+
+/// The stats applied to `id`, or `None` when it is not one of the three
+/// blade ids: the configured keys cover every blade id and nothing else.
+pub fn blade_stats_for(id: &str, stats: BladeStats) -> Option<BladeStats> {
+    is_blade_item(id).then_some(stats)
+}
+
 /// The bow a converted skeleton is given (`Give Bows`).
 pub const CONVERSION_BOW: &str = "minecraft:bow";
 
@@ -419,6 +491,75 @@ mod tests {
         assert!(!is_blade_item(SKULL_FRAGMENT));
         assert!(!is_blade_item(STONE_SWORD));
         assert!(!is_blade_item(""));
+    }
+
+    #[test]
+    fn blade_stats_default_to_the_upstream_values() {
+        // `WSTConfig.java:23-25`: Durability 4096 (1..=65536), Attack Damage
+        // 11 (1..=4096), Attack Speed -2 (-4096..=4096).
+        let stats = BladeStats::default();
+        assert_eq!(stats.durability, 4096);
+        assert_eq!(stats.attack_damage, 11.0);
+        assert_eq!(stats.attack_speed, -2.0);
+        assert_eq!(
+            blade_stats_from_settings(None, None, None),
+            BladeStats::default()
+        );
+    }
+
+    #[test]
+    fn blade_stats_read_the_three_configured_values() {
+        let stats = blade_stats_from_settings(Some("50"), Some("30.0"), Some("-3.5"));
+        assert_eq!(stats.durability, 50);
+        assert_eq!(stats.attack_damage, 30.0);
+        assert_eq!(stats.attack_speed, -3.5);
+        // Range edges are accepted.
+        let edges = blade_stats_from_settings(Some("1"), Some("4096"), Some("4096"));
+        assert_eq!(edges.durability, 1);
+        assert_eq!(edges.attack_damage, 4096.0);
+        assert_eq!(edges.attack_speed, 4096.0);
+        let edges = blade_stats_from_settings(Some("65536"), Some("1"), Some("-4096"));
+        assert_eq!(edges.durability, 65536);
+        assert_eq!(edges.attack_speed, -4096.0);
+    }
+
+    #[test]
+    fn blade_stats_refuse_out_of_range_or_invalid_values() {
+        // Out-of-range, non-numeric and non-finite values keep the default,
+        // the same refusal `SettingSpec::read` applies to a stored range.
+        for bad in ["0", "65537", "-1", "nope", "NaN", "inf", ""] {
+            assert_eq!(
+                blade_stats_from_settings(Some(bad), None, None).durability,
+                4096,
+                "{bad:?}"
+            );
+        }
+        for bad in ["0", "0.5", "4097", "nope"] {
+            assert_eq!(
+                blade_stats_from_settings(None, Some(bad), None).attack_damage,
+                11.0,
+                "{bad:?}"
+            );
+        }
+        for bad in ["4097", "-4097", "nope"] {
+            assert_eq!(
+                blade_stats_from_settings(None, None, Some(bad)).attack_speed,
+                -2.0,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn blade_stats_apply_to_all_three_blade_ids_and_nothing_else() {
+        let stats = blade_stats_from_settings(Some("50"), None, None);
+        for id in BLADE_ITEM_IDS {
+            assert_eq!(blade_stats_for(id, stats), Some(stats), "{id}");
+        }
+        assert_eq!(blade_stats_for(SKULL_FRAGMENT, stats), None);
+        assert_eq!(blade_stats_for(STONE_SWORD, stats), None);
+        assert_eq!(blade_stats_for("minecraft:iron_sword", stats), None);
+        assert_eq!(blade_stats_for("", stats), None);
     }
 
     #[test]
