@@ -7,10 +7,11 @@ Status: `ported` — conversion, drop cleanup, the skull-fragment item and its
 `Shard Drop Chance` config, the Immolation Blade (content + hit path and
 its `blaze_blade`/`lava_blade` alias ids as distinct content items, 0.2.2),
 and its three blade stat keys modelled at the load boundary (0.2.3) are
-implemented and verified, and `Delete Swords` is modelled through
-`config/wstweaks.toml` (0.2.4). Remaining gaps are recorded below (the
-blade's fireworks damage source labelling and the unmodelled
-`Convert All Biomes` / `All Biomes Chance` keys).
+implemented and verified, `Delete Swords` is modelled through
+`config/wstweaks.toml` (0.2.4), and `Convert All Biomes` / `All Biomes
+Chance` are modelled through the same file with a stored-light read at
+the spawn (0.2.5). Remaining gaps are recorded below (the blade's
+fireworks damage source labelling and the absent log surface).
 
 Campaign pin: Horizon `1d63e0a5a37a7a708eb0b32b49bf0dfeb28ed8a9`, horizon-mixins
 `5a64af938ec86b00d53d16a408aabc0038fb3e57`, `game.rs` SHA-256
@@ -1177,8 +1178,9 @@ files under `assets/`/`data/`, `src/{lib,runtime,config}.rs`, `uses.json`). No `
   settings written through `modify_default_components` (see §"Blade config keys
   at 11cd443" below); `Delete Swords` is modelled since 0.2.4 through
   `config/wstweaks.toml` like `Give Bows` (see §"Delete Swords at 11cd443"
-  below); `Convert All Biomes` and `All Biomes Chance` are not modelled
-  (defaults false / 0.15).
+  below); `Convert All Biomes` and `All Biomes Chance` are modelled since
+  0.2.5 through the same file, with the stored block/sky light read at the
+  spawn (see §"Convert All Biomes at 11cd443" below).
 - **No log surface**: the config read and its reloads are silent (fidelity change 5).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
@@ -1659,22 +1661,122 @@ default/control legs).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Convert All Biomes at 11cd443 (2026-12-11): light-gated conversion, version 0.2.5
+
+Derivation first, from the jar (`WitherSkeletonTweaks-1.21.1-10.1.1.jar`,
+sha256 `c8dd24ee672fd1e620ab20ae1d34d5e85b203d653258914d7e2b8c74498940d0`,
+`ports/_shared/licence-cache/`) and the matching upstream clone `1962c69`
+(full log: `allbiomes-11cd443/jar-derivation.log`):
+
+- `WSTConfig.java:19-20`: `allBiomes = cfg.getBoolean("Convert All Biomes",
+  "general", false, ...)` and `allBiomesChance = cfg.getFloat("All Biomes
+  Chance", "general", 0.15F, 0, 1, ...)` — defaults **false / 0.15** (the
+  jar's `WSTConfig.class` carries the same strings and fields).
+- The consumer (`WSTEvents.java:23-33`, jar `WSTEvents.class` names
+  `allBiomes`, `getRawBrightness`, `nextFloat`, `allBiomesChance`):
+  `rand = event.getLevel().getRandom()` (`:25`), then converts when
+  `dimension == Level.NETHER || allBiomes && getRawBrightness(pos, 0) < 9 &&
+  rand.nextFloat() < allBiomesChance` (`:27`). Three consequences the port
+  keeps: (1) the Nether branch short-circuits — no brightness read, no
+  roll drawn; (2) with the key on, the dimension check is skipped
+  entirely, so the End converts in the dark too; (3) the chance roll is a
+  **strict `<`** on the level's own random stream, unlike the shard
+  roll's `<=` (`WSTLootModifier.java:45`). `getRawBrightness(pos, 0)` is
+  the brighter of block light and sky light less 0 darkening, so **either
+  layer at 9+ blocks conversion**.
+
+Gate verdict: **present, not blocked** (full log:
+`allbiomes-11cd443/grep-surface.log`). `LevelRef::brightness(host,
+LightLayer::Block | Sky, pos) -> Option<i32>` reads the stored light of
+one layer (generated host `mod_api_generated_host.rs:1905`; vocab trait
+`host/levels.rs:414-419`; game impl `native_level_refs.rs:921-935`,
+`None` when the chunk is not loaded). Raw brightness at darken 0 is
+`max(block, sky)` (`horizon-world/src/level/mod.rs:1377-1380`). The roll
+draws from the level's own stream via `LevelRef::with_random`
+(`world/types.rs:345-356`) — the same discipline the shard roll already
+uses in `loot_drops`, so draws interleave with vanilla's exactly as a
+Java mod's `level.getRandom()` would. The config read timing is the
+Delete Swords path: `register_configs` + `config_loading` (Server config
+loads before each world) plus `config::current(host)`'s mtime re-read in
+the world phase; `mob_spawned` now reads it before the conversion rolls,
+so a value written before launch (or rewritten since) is in force.
+Conversion still runs in `mob_spawned` post-add (discard + re-spawn);
+the spawn-stage record `blocked(UnspawnedMobEdits::set_kind)` stands and
+this slice does not reopen it.
+
+**TDD.** RED first: three new tests → 40 compile errors
+(`conversion_target_gated`, `raw_brightness`, `all_biomes_roll_passes`,
+`ALL_BIOMES_CHANCE` and the two `Config` fields missing),
+`TEST_EXIT=101` (`sdk-test-red.log`). GREEN: pure
+`conversion_target_gated(dimension, kind, convert_all_biomes,
+raw_brightness: Option<i32>, chance, roll: Option<f32>)` beside the
+unchanged Nether-only `conversion_target`, `raw_brightness(block, sky) =
+max`, `all_biomes_roll_passes` (strict `<`), and the two config keys
+(`convert_all_biomes` false; `all_biomes_chance` 0.15 — an invalid value
+keeps the default and a finite one clamps to 0..=1, exactly as
+`shard_drop_chance` parses). The glue reads the light only on the
+all-biomes branch and draws the roll only in the dark, mirroring
+upstream's short-circuit order. The standalone suite is **19 passed**
+(was 16).
+
+**Package 0.2.5** (`horizon-mod.toml` + `Cargo.toml` 0.2.4 → 0.2.5;
+changelog: `Convert All Biomes` + `All Biomes Chance` modelled —
+`convert_all_biomes`/`all_biomes_chance` in `config/wstweaks.toml`
+(defaults false / 0.15), dark (raw brightness < 9) skeletons and strays
+convert in any biome on a strict-`<` level-stream roll):
+`ports/wstweaks/wstweaks.hmod` **35,795 B**, no packed `Cargo.lock`,
+sha256 `e3ff16e399a9604c552a24f082d6370c312f1695c31ce1beb0fb37eac1d501dc`;
+build ×2 byte-identical (`cmp` clean), `check` and
+`fits --build 11cd4438…` exit 0 (`11cd443  made for`); tree and
+in-package `src/runtime.rs` both
+`46e7ab9028c023714b76bb3b4301f3f5ab25c47c74c838339b10a27418176de2`.
+Ladder through `build-slot.sh` with `BUILD_LOCAL` unset for
+fmt/clippy/test (remote-forwarded) and `BUILD_LOCAL=1` scoped to exactly
+the package build/check/fits lease and every e2e lease: fmt `--check`
+exit 0, clippy `--all-targets -D warnings` exit 0, test **19 passed /
+0 failed** (`allbiomes-11cd443/sdk-*.log`, refreshed to the top-level
+`sdk-*.log`).
+
+**In game** (launcher-built game `native-11cd443-82bc64b3719f`, wstweaks
+0.2.5, `launcher-build.log`; legs through `build-slot.sh e2e` with
+`BUILD_LOCAL=1`, headless — no screenshot/visual claim; all assertions
+parsed `ctl` replies):
+
+| leg | log (`allbiomes-11cd443/`) | verdict | parsed values |
+|---|---|---|---|
+| `ALLBIOMES=1` (`convert_all_biomes=true`, `all_biomes_chance=1.0` before launch; enclosed dark box: stone walls/roof y=64..67, no light sources) | `e2e-allbiomes.log` | PASS + EXIT:0 | `OVERWORLD_DARK_CONVERTED` at chance 1.0 (equipment `{mainhand: {count: 1, id: "minecraft:bow"}}`, no skeleton left at the point); `OVERWORLD_DARK_KEPT` at chance 0.0 in the same box; `OVERWORLD_DARK_KEYOFF_KEPT` with the key off in the dark; `OVERWORLD_BRIGHT_KEPT` in the open at noon (raw 15) at chance 1.0 |
+| `ALLBIOMES=1 ALLBIOMES_SELFTEST=1` | `e2e-allbiomes-selftest.log` | FAIL + EXIT:1 | `FAIL: ALLBIOMES_SELFTEST: the dark Overworld skeleton DID convert at chance 1.0…` — the dark-conversion assertion can fail |
+| default | `e2e-default.log` | PASS + EXIT:0 | recut + spawn-stage probe + alias + blade-stat-default phases green (`NETHER_CONVERTED`, fragments 1 → 3 / 0 → 0, probe CustomName did NOT survive, golem `100.0 -> 96.384… -> 92.384…`, all ids `max_damage=4096`) |
+| `SELFTEST=1` | `e2e-selftest.log` | FAIL + EXIT:1 | `FAIL: NEGATIVE: the Nether skeleton converted…` |
+| `ALIAS_SELFTEST=1` | `e2e-alias-selftest.log` | FAIL + EXIT:1 | `FAIL: ALIAS_SELFTEST: blaze_blade DID ignite…` |
+| `CONFIGKEYS=1` | `e2e-configkeys.log` | PASS + EXIT:0 | `max_damage=50 durability_left=50` on all three ids; wooden control 59 |
+| `CONFIGKEYS=1 CONFIG_SELFTEST=1` | `e2e-configkeys-selftest.log` | FAIL + EXIT:1 | `max_damage is '50', want '4096'` |
+| `DELETESWORDS=1` (`delete_swords=false` before launch) | `e2e-deleteswords.log` | PASS + EXIT:0 | zombie bow stacks 1; wither bow stacks **1** at `false`, **0** after flipping to `true` |
+| `DELETESWORDS=1 DELETE_SELFTEST=1` | `e2e-deleteswords-selftest.log` | FAIL + EXIT:1 | `FAIL: DELETE_SELFTEST: the wither skeleton DID drop its fresh bow (1 stacks)…` |
+| `CONTROL=1` (no package) | `e2e-control.log` | PASS + EXIT:0 | `control give blaze_blade reply: {"error":"unknown item wstweaks:blaze_blade"}`; `fragment=0 blade=0 blaze_blade=0 lava_blade=0 stick=1` |
+| `CONTROL=1 SELFTEST=1` | `e2e-control-selftest.log` | FAIL + EXIT:1 | `FAIL: SELFTEST control…` as designed |
+
+Coverage for this family: Convert All Biomes — `tested` (dark box
+converts at 1.0 with parsed bow equipment, kept at 0.0, key-off kept in
+the dark, bright kept at noon, selftest inversion); Nether conversion
+unchanged (`tested` by the default leg). Spawn-stage stays
+`blocked(UnspawnedMobEdits::set_kind)` (its probe leg re-ran green inside
+the default/control legs).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-Model `Convert All Biomes` + `All Biomes Chance` — exact gap line:
-"`Convert All Biomes` and `All Biomes Chance` are not modelled (defaults
-false / 0.15)" (§"Gaps after the migration" above, as updated by the Delete
-Swords section). Upstream: `WSTConfig.java:19-20` (defaults false / 0.15),
-consumed at `WSTEvents.java:27` — a non-Nether skeleton converts only when
-raw brightness `< 9` and `rand.nextFloat() < allBiomesChance`. Tier `logic`;
-the keys follow the same `config/wstweaks.toml` Give-Bows path, but
-`conversion_target` needs brightness/chance inputs and the glue needs a
-brightness read, so the first step is to grep the 11cd443 surface for a
-block-light read and stop `blocked(<symbol>)` if it is absent. In-game
-assertion that proves it: with `convert_all_biomes = true` and
-`all_biomes_chance = 1.0`, an Overworld skeleton summoned inside an enclosed
-dark box (roofed/walled at y=64, no light sources) converts — parsed
-`OVERWORLD_DARK_CONVERTED` token from `execute if entity
-@e[type=minecraft:wither_skeleton,...]`; at `all_biomes_chance = 0.0` the
-same box keeps it a skeleton (`OVERWORLD_DARK_KEPT`); Nether conversion
-unchanged — all through `build-slot.sh e2e`.
+Log surface — exact gap line: "**No log surface**: the config read and
+its reloads are silent (fidelity change 5)" (§"Gaps after the
+migration"). First grep the 11cd443 surface (`surface.json` + the
+generated host in `.horizon/sdk`) for any logging/chat/status surface a
+`Hooks`/`ServerHost` mod can call, stopping `blocked(<symbol>)` if
+absent. If present, log the `config/wstweaks.toml` load and its
+mtime re-reads there (the config read in `src/config.rs` is the only
+silent decision this port makes repeatedly). In-game assertion that
+proves it: launch with a non-default config, then `DIAG=1` game-log
+grep shows the parsed `[wstweaks]` config line naming the values in
+force, and the package-free CONTROL game shows none — through
+`build-slot.sh e2e`. Tier `logic`; no behaviour change beyond the
+diagnostic line.

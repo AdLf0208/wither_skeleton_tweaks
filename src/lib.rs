@@ -9,11 +9,13 @@
 //! the rules compare. Five moments (six hook methods):
 //!
 //! - `register_configs` + `config_loading`: `config/wstweaks.toml` (`Shard Drop Chance`,
-//!   `Give Bows`, `Delete Swords`), written with its defaults when it is missing.
+//!   `Give Bows`, `Delete Swords`, `Convert All Biomes`, `All Biomes Chance`), written with
+//!   its defaults when it is missing.
 //! - `modify_default_components`: the blade stats (`Durability`, `Attack Damage`,
 //!   `Attack Speed`) from the load's captured settings, written into the three
 //!   blade ids' default components before they are published.
-//! - `mob_spawned`: a skeleton or stray that spawned in the Nether becomes a wither skeleton.
+//! - `mob_spawned`: a skeleton or stray that spawned in the Nether becomes a wither skeleton;
+//!   with `Convert All Biomes` on, a dark one anywhere does too, on a passing chance roll.
 //! - `loot_drops`: skeleton weapons are removed, a blade kill guarantees its skull, and a
 //!   wither skeleton without a skull drops the fragment.
 //! - the blade item's `hurt_enemy`: ignite for 150 s and behead the skeleton family.
@@ -28,8 +30,9 @@ use std::sync::OnceLock;
 
 use mod_api::{
     self, ConfigKind, ConfigLoadingEvent, DataLoadContext, EntityRef, EntityTypeKey, EquipmentSlot,
-    Hooks, Host, HostSide, HurtEnemyEvent, ItemKey, ItemPart, ItemStack, LootDropsEvent,
-    MobSpawnedEvent, ModifyDefaultComponentsEvent, RandomSource, RegisterConfigsEvent, Registrar,
+    Hooks, Host, HostSide, HurtEnemyEvent, ItemKey, ItemPart, ItemStack, LightLayer,
+    LootDropsEvent, MobSpawnedEvent, ModifyDefaultComponentsEvent, RandomSource,
+    RegisterConfigsEvent, Registrar,
     RegistrationContext, ServerHost, SpawnReason,
 };
 
@@ -159,13 +162,53 @@ impl Hooks for Mod {
         let Some(ids) = IDS.get() else {
             return;
         };
-        let Some(target) = runtime::conversion_target(event.dimension, event.kind) else {
-            return;
-        };
         let Some(level) = host.level(event.dimension) else {
             return;
         };
         let pos = event.pos;
+        // The config is read before the conversion rolls, through the same
+        // `config_loading` + world-phase re-read path as `Give Bows`: a value
+        // written before launch (or rewritten since) is in force here.
+        let cfg = config::current(host);
+        let mut target = runtime::conversion_target(event.dimension, event.kind);
+        if target.is_none()
+            && cfg.convert_all_biomes
+            && matches!(event.kind, runtime::SKELETON | runtime::STRAY)
+        {
+            // Upstream's short-circuit order (`WSTEvents.java:27`): the light
+            // is read only with the key on, and the roll is drawn only in
+            // the dark, from the level's own random stream — the same
+            // `with_random` discipline as the shard roll in `loot_drops`,
+            // so the draw sequence matches a Java mod's on that stream.
+            let block_pos = [
+                pos[0].floor() as i32,
+                pos[1].floor() as i32,
+                pos[2].floor() as i32,
+            ];
+            let raw = match (
+                level.brightness(host, LightLayer::Block, block_pos),
+                level.brightness(host, LightLayer::Sky, block_pos),
+            ) {
+                (Some(block), Some(sky)) => Some(runtime::raw_brightness(block, sky)),
+                _ => None,
+            };
+            let roll = if raw.is_some_and(|raw| raw < runtime::ALL_BIOMES_BRIGHTNESS_LIMIT) {
+                level.with_random(host, |random| random.next_float())
+            } else {
+                None
+            };
+            target = runtime::conversion_target_gated(
+                event.dimension,
+                event.kind,
+                cfg.convert_all_biomes,
+                raw,
+                cfg.all_biomes_chance,
+                roll,
+            );
+        }
+        let Some(target) = target else {
+            return;
+        };
         let min = [pos[0] - 1.0, pos[1] - 1.0, pos[2] - 1.0];
         let max = [pos[0] + 1.0, pos[1] + 1.0, pos[2] + 1.0];
         let Some(candidates) = level.entities_in(host, min, max) else {
@@ -182,7 +225,7 @@ impl Hooks for Mod {
         let Some(replacement) = level.spawn_mob(host, target, pos, SpawnReason::Conversion) else {
             return;
         };
-        if !config::current(host).give_bows {
+        if !cfg.give_bows {
             return;
         }
         if let Some(living) = host.living(replacement)

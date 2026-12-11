@@ -73,6 +73,19 @@
 #                 none
 #   DELETESWORDS=1 DELETE_SELFTEST=1: inverts the bow-drop assertion
 #                 -> FAIL + EXIT:1 there
+# Convert All Biomes (0.2.5): upstream `Convert All Biomes` (default false,
+# `WSTConfig.java:19`) + `All Biomes Chance` (default 0.15, `:20`) convert a
+# skeleton/stray outside the Nether only when raw brightness < 9 and the
+# level-stream roll is strictly below the chance (`WSTEvents.java:27`).
+# The port reads both keys from config/wstweaks.toml through the Give Bows
+# path and the stored block/sky light at the spawn (`LevelRef::brightness`).
+#   ALLBIOMES=1: writes convert_all_biomes=true/all_biomes_chance=1.0 before
+#                launch, summons a skeleton inside an enclosed dark box
+#                -> OVERWORLD_DARK_CONVERTED; at chance 0.0 the same box
+#                keeps it (OVERWORLD_DARK_KEPT); key off in the dark keeps
+#                it too; in the open at noon (raw 15) chance 1.0 keeps it
+#   ALLBIOMES=1 ALLBIOMES_SELFTEST=1: inverts the dark-conversion assertion
+#                -> FAIL + EXIT:1 there
 set -euo pipefail
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
@@ -105,6 +118,11 @@ CONFIG_SELFTEST=${CONFIG_SELFTEST:-0}
 # before launch); DELETE_SELFTEST=1 inverts its bow-drop assertion.
 DELETESWORDS=${DELETESWORDS:-0}
 DELETE_SELFTEST=${DELETE_SELFTEST:-0}
+# ALLBIOMES=1 runs the Convert All Biomes leg (convert_all_biomes=true,
+# all_biomes_chance=1.0 written before launch);
+# ALLBIOMES_SELFTEST=1 inverts its dark-conversion assertion.
+ALLBIOMES=${ALLBIOMES:-0}
+ALLBIOMES_SELFTEST=${ALLBIOMES_SELFTEST:-0}
 if [ "$CONTROL" = 1 ]; then
     [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
@@ -485,10 +503,129 @@ deleteswords_leg() {
     exit 0
 }
 
+# ALLBIOMES=1: Convert All Biomes leg. With convert_all_biomes=true and
+# all_biomes_chance=1.0 (written before launch, read through the Give Bows
+# config path in mob_spawned), a skeleton summoned inside an enclosed dark
+# box in the Overworld converts (raw brightness < 9: no sky through the
+# roof stone, no block light inside). At chance 0.0 it stays a skeleton;
+# with the key off it stays one in the dark too; in the open at noon
+# (raw brightness 15) chance 1.0 still keeps it, pinning the brightness
+# gate. ALLBIOMES_SELFTEST=1 inverts the dark-conversion assertion.
+allbiomes_leg() {
+    echo "== allbiomes: convert_all_biomes=true all_biomes_chance=1.0 written before launch =="
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = true\nconvert_all_biomes = true\nall_biomes_chance = 1.0\n' > "$CONFIG"
+    echo "config before launch:"; cat "$CONFIG"
+    launch "$WORLD"
+    locate_config
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = true\nconvert_all_biomes = true\nall_biomes_chance = 1.0\n' > "$CONFIG"
+    sleep 2
+    ctl command "time set noon" >/dev/null
+    ctl command "weather clear" >/dev/null
+    ctl command "fill -10 63 -10 10 63 10 minecraft:stone" >/dev/null
+    ctl command "fill -10 64 -10 10 72 10 minecraft:air" >/dev/null
+    ctl command "kill @e[type=!player]" >/dev/null
+    # The enclosed dark box: stone walls and roof at y=64..67 around a
+    # 3x3x3 air interior (x,z in -1..1, y=64..66), no light sources.
+    echo "== allbiomes: build the enclosed dark box =="
+    ctl command "fill -2 64 -2 2 66 -2 minecraft:stone" >/dev/null
+    ctl command "fill -2 64 2 2 66 2 minecraft:stone" >/dev/null
+    ctl command "fill -2 64 -1 -2 66 1 minecraft:stone" >/dev/null
+    ctl command "fill 2 64 -1 2 66 1 minecraft:stone" >/dev/null
+    ctl command "fill -2 67 -2 2 67 2 minecraft:stone" >/dev/null
+    ctl tp 0 64 0
+    sleep 6
+
+    # Dark + chance 1.0: the Overworld skeleton converts.
+    echo "== allbiomes: dark Overworld skeleton at chance 1.0 =="
+    ctl command "summon minecraft:skeleton 0 64 0" >/dev/null
+    sleep 2
+    converted=$(ctl command "execute if entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4] run say OVERWORLD_DARK_CONVERTED")
+    echo "$converted"
+    kept=$(ctl command "execute if entity @e[type=minecraft:skeleton,x=0,y=64,z=0,distance=..4] run say OVERWORLD_DARK_STILL_SKELETON")
+    echo "$kept"
+    if [ "$ALLBIOMES_SELFTEST" = 1 ]; then
+        case "$converted" in
+            *OVERWORLD_DARK_CONVERTED*)
+                fail "ALLBIOMES_SELFTEST: the dark Overworld skeleton DID convert at chance 1.0, but this leg expects it not to"
+                ;;
+        esac
+        fail "ALLBIOMES_SELFTEST: the dark Overworld skeleton did not convert either way: $converted"
+    fi
+    expect OVERWORLD_DARK_CONVERTED "$converted"
+    case "$kept" in
+        *OVERWORLD_DARK_STILL_SKELETON*) fail "both a wither skeleton and the original skeleton are at the summon point: $kept" ;;
+    esac
+    equipment=$(ctl command 'data get entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4,limit=1] equipment')
+    echo "dark-converted equipment: $equipment"
+    case "$equipment" in
+        *minecraft:bow*) ;;
+        *) fail "the dark-converted skeleton has no bow: $equipment" ;;
+    esac
+    ctl command "kill @e[type=minecraft:wither_skeleton]" >/dev/null
+    sleep 1
+
+    # Dark + chance 0.0 (config rewritten; the port re-reads it on the next
+    # spawn): the same skeleton stays a skeleton. The roll is a strict `<`
+    # upstream, so 0.0 never passes.
+    echo "== allbiomes: dark Overworld skeleton at chance 0.0 =="
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = true\nconvert_all_biomes = true\nall_biomes_chance = 0.0\n' > "$CONFIG"
+    sleep 2
+    ctl command "summon minecraft:skeleton 0 64 0" >/dev/null
+    sleep 2
+    kept=$(ctl command "execute if entity @e[type=minecraft:skeleton,x=0,y=64,z=0,distance=..4] run say OVERWORLD_DARK_KEPT")
+    echo "$kept"
+    expect OVERWORLD_DARK_KEPT "$kept"
+    converted=$(ctl command "execute if entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4] run say OVERWORLD_DARK_CONVERTED_AT_ZERO")
+    echo "$converted"
+    case "$converted" in
+        *OVERWORLD_DARK_CONVERTED_AT_ZERO*) fail "the dark skeleton converted at chance 0.0: $converted" ;;
+    esac
+    ctl command "kill @e[type=minecraft:skeleton]" >/dev/null
+    sleep 1
+
+    # Key off in the dark: Nether-only conversion, as before this slice.
+    echo "== allbiomes: dark Overworld skeleton with the key off =="
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = true\nconvert_all_biomes = false\nall_biomes_chance = 1.0\n' > "$CONFIG"
+    sleep 2
+    ctl command "summon minecraft:skeleton 0 64 0" >/dev/null
+    sleep 2
+    kept=$(ctl command "execute if entity @e[type=minecraft:skeleton,x=0,y=64,z=0,distance=..4] run say OVERWORLD_DARK_KEYOFF_KEPT")
+    echo "$kept"
+    expect OVERWORLD_DARK_KEYOFF_KEPT "$kept"
+    ctl command "kill @e[type=minecraft:skeleton]" >/dev/null
+    sleep 1
+
+    # Bright control: key on at chance 1.0, but in the open at noon the raw
+    # brightness is 15 (>= 9), so the skeleton stays.
+    echo "== allbiomes: bright Overworld skeleton at chance 1.0 (open air, noon) =="
+    printf 'shard_drop_chance = 1.0\ngive_bows = true\ndelete_swords = true\nconvert_all_biomes = true\nall_biomes_chance = 1.0\n' > "$CONFIG"
+    sleep 2
+    ctl tp 6 64 0
+    sleep 1
+    ctl command "summon minecraft:skeleton 6 64 0" >/dev/null
+    sleep 2
+    kept=$(ctl command "execute if entity @e[type=minecraft:skeleton,x=6,y=64,z=0,distance=..4] run say OVERWORLD_BRIGHT_KEPT")
+    echo "$kept"
+    expect OVERWORLD_BRIGHT_KEPT "$kept"
+    converted=$(ctl command "execute if entity @e[type=minecraft:wither_skeleton,x=6,y=64,z=0,distance=..4] run say OVERWORLD_BRIGHT_CONVERTED")
+    echo "$converted"
+    case "$converted" in
+        *OVERWORLD_BRIGHT_CONVERTED*) fail "the bright skeleton converted at raw brightness >= 9: $converted" ;;
+    esac
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: wstweaks allbiomes (dark Overworld skeleton converts at chance 1.0, kept at 0.0 and with the key off, bright kept)"
+    echo "EXIT:0"
+    exit 0
+}
+
 echo "== launch (world WsTweaksE2E, game $GAME) =="
 if [ "$CONTROL" = 1 ]; then control_leg; fi
 if [ "$CONFIGKEYS" = 1 ]; then configkeys_leg; fi
 if [ "$DELETESWORDS" = 1 ]; then deleteswords_leg; fi
+if [ "$ALLBIOMES" = 1 ]; then allbiomes_leg; fi
 launch
 locate_config
 ctl command "time set noon"

@@ -65,6 +65,59 @@ pub fn conversion_target(dimension: &str, kind: &str) -> Option<&'static str> {
     (dimension == NETHER && matches!(kind, SKELETON | STRAY)).then_some(WITHER_SKELETON)
 }
 
+/// `All Biomes Chance`, default 0.15 (`WSTConfig.java:20`, range 0..1).
+pub const ALL_BIOMES_CHANCE: f32 = 0.15;
+
+/// Upstream converts outside the Nether only below this raw brightness
+/// (`WSTEvents.java:27`): raw brightness `< 9` converts, `>= 9` never does.
+pub const ALL_BIOMES_BRIGHTNESS_LIMIT: i32 = 9;
+
+/// Raw brightness at zero sky darkening (`getRawBrightness(pos, 0)`,
+/// `WSTEvents.java:27`): the brighter of the block and sky light layers.
+pub fn raw_brightness(block_light: i32, sky_light: i32) -> i32 {
+    block_light.max(sky_light)
+}
+
+/// Whether an all-biomes roll passes `chance`. Upstream uses a strict `<`
+/// (`WSTEvents.java:27`), unlike the shard roll's `<=`: chance 0 never
+/// passes, and chance 1 passes every roll in `[0, 1)`.
+pub fn all_biomes_roll_passes(chance: f32, roll: f32) -> bool {
+    roll < chance
+}
+
+/// The mob a spawn converts to under the full upstream gate
+/// (`WSTEvents.java:27`): `dimension == NETHER || (convert_all_biomes &&
+/// raw < 9 && roll < chance)`, for skeletons and strays only — so with
+/// `Convert All Biomes` on, the dimension check is skipped and any biome
+/// (Overworld and End included) converts in the dark at a passing roll.
+/// `raw_brightness` is the combined light at the spawn (`None` when the
+/// position could not be read) and `roll` the drawn chance roll (`None`
+/// when none was drawn); the Nether branch needs neither, exactly as
+/// upstream's `||` short-circuits there.
+pub fn conversion_target_gated(
+    dimension: &str,
+    kind: &str,
+    convert_all_biomes: bool,
+    raw_brightness: Option<i32>,
+    chance: f32,
+    roll: Option<f32>,
+) -> Option<&'static str> {
+    if !matches!(kind, SKELETON | STRAY) {
+        return None;
+    }
+    if dimension == NETHER {
+        return Some(WITHER_SKELETON);
+    }
+    if convert_all_biomes
+        && raw_brightness.is_some_and(|raw| raw < ALL_BIOMES_BRIGHTNESS_LIMIT)
+        && roll.is_some_and(|roll| all_biomes_roll_passes(chance, roll))
+    {
+        Some(WITHER_SKELETON)
+    } else {
+        None
+    }
+}
+
 /// A stone sword or bow dropped by a skeleton-family mob: removed, damaged or
 /// not (upstream has no damage predicate).
 pub fn is_cleaned_drop(kind: &str, drop: &Drop) -> bool {
@@ -212,6 +265,12 @@ pub struct Config {
     /// `Delete Swords`, default true: stone swords and bows are removed from
     /// skeleton-family drops on death (`WSTEvents.java:52-56`).
     pub delete_swords: bool,
+    /// `Convert All Biomes`, default false: skeletons and strays convert in
+    /// every biome, not only the Nether (`WSTConfig.java:19`).
+    pub convert_all_biomes: bool,
+    /// `All Biomes Chance`, 0..=1, default 0.15 when the key is on
+    /// (`WSTConfig.java:20`).
+    pub all_biomes_chance: f32,
 }
 
 impl Default for Config {
@@ -220,6 +279,8 @@ impl Default for Config {
             shard_drop_chance: SHARD_DROP_CHANCE,
             give_bows: true,
             delete_swords: true,
+            convert_all_biomes: false,
+            all_biomes_chance: ALL_BIOMES_CHANCE,
         }
     }
 }
@@ -249,6 +310,22 @@ pub fn parse_config(text: &str) -> Config {
             }
             continue;
         }
+        if key.trim() == "convert_all_biomes" {
+            match value.trim() {
+                "true" => config.convert_all_biomes = true,
+                "false" => config.convert_all_biomes = false,
+                _ => {}
+            }
+            continue;
+        }
+        if key.trim() == "all_biomes_chance" {
+            if let Ok(value) = value.trim().parse::<f32>()
+                && value.is_finite()
+            {
+                config.all_biomes_chance = value.clamp(0.0, 1.0);
+            }
+            continue;
+        }
         if key.trim() != "shard_drop_chance" {
             continue;
         }
@@ -271,8 +348,16 @@ pub fn format_config(config: &Config) -> String {
          # Give a converted skeleton a fresh bow (upstream's Give Bows).\n\
          give_bows = {}\n\
          # Remove stone swords and bows from skeleton-family drops (upstream's Delete Swords).\n\
-         delete_swords = {}\n",
-        config.shard_drop_chance, config.give_bows, config.delete_swords
+         delete_swords = {}\n\
+         # Convert skeletons in all biomes, not just the Nether (upstream's Convert All Biomes).\n\
+         convert_all_biomes = {}\n\
+         # Chance a dark skeleton converts when Convert All Biomes is on (0..1).\n\
+         all_biomes_chance = {}\n",
+        config.shard_drop_chance,
+        config.give_bows,
+        config.delete_swords,
+        config.convert_all_biomes,
+        config.all_biomes_chance
     )
 }
 
@@ -472,6 +557,7 @@ mod tests {
             shard_drop_chance: 0.35,
             give_bows: false,
             delete_swords: false,
+            ..Config::default()
         };
         assert_eq!(parse_config(&format_config(&config)), config);
     }
@@ -625,6 +711,137 @@ mod tests {
         // Other mobs keep their drops under either setting.
         assert!(!is_deleted_drop("minecraft:zombie", &fresh_bow, true));
         assert!(!is_deleted_drop("minecraft:zombie", &fresh_bow, false));
+    }
+
+    #[test]
+    fn all_biomes_converts_only_dark_skeletons_at_passing_rolls() {
+        // `Convert All Biomes` (`WSTConfig.java:19`, default false) and
+        // `All Biomes Chance` (`:20`, default 0.15): upstream converts when
+        // `dimension == NETHER || allBiomes && rawBrightness < 9 &&
+        // roll < chance` (`WSTEvents.java:27`), with a strict `<` roll.
+        let overworld = "minecraft:overworld";
+        let end = "minecraft:the_end";
+        // Dark + chance 1.0 converts (skeleton and stray), in any biome.
+        assert_eq!(
+            conversion_target_gated(overworld, SKELETON, true, Some(0), 1.0, Some(0.999)),
+            Some(WITHER_SKELETON)
+        );
+        assert_eq!(
+            conversion_target_gated(overworld, STRAY, true, Some(8), 1.0, Some(0.0)),
+            Some(WITHER_SKELETON)
+        );
+        assert_eq!(
+            conversion_target_gated(end, SKELETON, true, Some(0), 1.0, Some(0.5)),
+            Some(WITHER_SKELETON)
+        );
+        // Chance 0.0 never converts: the roll is strict `<`, unlike the
+        // shard roll's `<=` (`WSTEvents.java:27` vs `WSTLootModifier.java:45`).
+        assert_eq!(
+            conversion_target_gated(overworld, SKELETON, true, Some(0), 0.0, Some(0.0)),
+            None
+        );
+        assert!(!all_biomes_roll_passes(0.0, 0.0));
+        assert!(all_biomes_roll_passes(0.5, 0.499));
+        assert!(!all_biomes_roll_passes(0.5, 0.5));
+        // Bright (>= 9) never converts with the key on.
+        assert_eq!(
+            conversion_target_gated(overworld, SKELETON, true, Some(9), 1.0, Some(0.0)),
+            None
+        );
+        assert_eq!(
+            conversion_target_gated(overworld, SKELETON, true, Some(15), 1.0, Some(0.0)),
+            None
+        );
+        // Key off = Nether-only, exactly as today, whatever the light/roll.
+        assert_eq!(
+            conversion_target_gated(overworld, SKELETON, false, Some(0), 1.0, Some(0.0)),
+            None
+        );
+        assert_eq!(
+            conversion_target_gated(NETHER, SKELETON, false, None, ALL_BIOMES_CHANCE, None),
+            Some(WITHER_SKELETON)
+        );
+        assert_eq!(
+            conversion_target_gated(NETHER, STRAY, false, None, ALL_BIOMES_CHANCE, None),
+            Some(WITHER_SKELETON)
+        );
+        // No light read (unloaded) or no roll drawn: no all-biomes conversion.
+        assert_eq!(
+            conversion_target_gated(overworld, SKELETON, true, None, 1.0, Some(0.0)),
+            None
+        );
+        assert_eq!(
+            conversion_target_gated(overworld, SKELETON, true, Some(0), 1.0, None),
+            None
+        );
+        // Only skeletons and strays convert, in any dimension.
+        assert_eq!(
+            conversion_target_gated(overworld, BOGGED, true, Some(0), 1.0, Some(0.0)),
+            None
+        );
+        assert_eq!(
+            conversion_target_gated(overworld, WITHER_SKELETON, true, Some(0), 1.0, Some(0.0)),
+            None
+        );
+        assert_eq!(
+            conversion_target_gated(overworld, "minecraft:zombie", true, Some(0), 1.0, Some(0.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn raw_brightness_is_the_brighter_layer() {
+        // Upstream asks `getRawBrightness(pos, 0)` (`WSTEvents.java:27`):
+        // the brighter of block light and sky light less 0 darkening.
+        assert_eq!(raw_brightness(0, 0), 0);
+        assert_eq!(raw_brightness(12, 3), 12);
+        assert_eq!(raw_brightness(3, 12), 12);
+        assert_eq!(raw_brightness(8, 8), 8);
+        // Either layer at 9+ makes the spot too bright to convert.
+        for (block, sky) in [(9, 0), (0, 9), (15, 0), (0, 15)] {
+            assert_eq!(
+                conversion_target_gated(
+                    "minecraft:overworld",
+                    SKELETON,
+                    true,
+                    Some(raw_brightness(block, sky)),
+                    1.0,
+                    Some(0.0),
+                ),
+                None,
+                "block={block} sky={sky}"
+            );
+        }
+    }
+
+    #[test]
+    fn convert_all_biomes_keys_parse_like_the_existing_ones() {
+        // Defaults: `Convert All Biomes` false, `All Biomes Chance` 0.15
+        // (`WSTConfig.java:19-20`).
+        assert!(!Config::default().convert_all_biomes);
+        assert_eq!(Config::default().all_biomes_chance, ALL_BIOMES_CHANCE);
+        assert_eq!(ALL_BIOMES_CHANCE, 0.15);
+        assert!(!parse_config("").convert_all_biomes);
+        assert!(parse_config("convert_all_biomes = true").convert_all_biomes);
+        assert!(!parse_config("convert_all_biomes = maybe").convert_all_biomes);
+        assert_eq!(parse_config("").all_biomes_chance, 0.15);
+        assert_eq!(parse_config("all_biomes_chance = 0.5").all_biomes_chance, 0.5);
+        assert_eq!(parse_config("all_biomes_chance = 0.0").all_biomes_chance, 0.0);
+        // Invalid values keep the default, as `shard_drop_chance` does;
+        // finite out-of-range values clamp to 0..=1 (upstream range 0..1).
+        assert_eq!(parse_config("all_biomes_chance = nope").all_biomes_chance, 0.15);
+        assert_eq!(parse_config("all_biomes_chance = 2.0").all_biomes_chance, 1.0);
+        assert_eq!(parse_config("all_biomes_chance = -1").all_biomes_chance, 0.0);
+        let config = Config {
+            convert_all_biomes: true,
+            all_biomes_chance: 0.75,
+            ..Config::default()
+        };
+        assert_eq!(parse_config(&format_config(&config)), config);
+        assert_eq!(
+            parse_config(&format_config(&Config::default())),
+            Config::default()
+        );
     }
 
     #[test]
