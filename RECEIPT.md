@@ -1,11 +1,11 @@
-# Package receipt — wstweaks 0.2.6
+# Package receipt — wstweaks 0.2.7
 
 | field | value |
 |---|---|
-| version | `0.2.6` |
+| version | `0.2.7` |
 | file | `wstweaks.hmod` |
 | bytes | 37,996 |
-| sha256 | `eaf9d34e64b5d6fda9b7c91bac479b0f848d9c0c4f87e8c89c47d5e46f8cefb1` |
+| sha256 | `d7ba56fc55b0ec1ecee25831e9af3a187e783c8cc0ae49f3dc57753352b8aeb3` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

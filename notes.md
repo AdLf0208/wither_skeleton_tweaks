@@ -10,8 +10,11 @@ and its three blade stat keys modelled at the load boundary (0.2.3) are
 implemented and verified, `Delete Swords` is modelled through
 `config/wstweaks.toml` (0.2.4), and `Convert All Biomes` / `All Biomes
 Chance` are modelled through the same file with a stored-light read at
-the spawn (0.2.5). Remaining gaps are recorded below (the blade's
-fireworks damage source labelling and the absent log surface).
+the spawn (0.2.5), the config log surface is implemented (0.2.6), and the
+0.2.7 build-proof refresh records the exact archive digest and the full
+11cd443 ladder in these notes and VALIDATION.md. Remaining gaps are recorded
+below (the blade's own fireworks damage source labelling, and the spawn-stage
+conversion blocked on `UnspawnedMobEdits::set_kind`).
 
 Campaign pin: Horizon `1d63e0a5a37a7a708eb0b32b49bf0dfeb28ed8a9`, horizon-mixins
 `5a64af938ec86b00d53d16a408aabc0038fb3e57`, `game.rs` SHA-256
@@ -1765,18 +1768,125 @@ the default/control legs).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Log surface at 11cd443 (2026-12-11): config lines, version 0.2.6 (retro-recorded 2026-12-13)
+
+This section records the 0.2.6 slice, which shipped without a notes entry —
+the hole the PR #1986 reviewer blocker named. Gate measured present at pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`: `Messages::console_log` is
+callable from the config paths (World-phase queue/drain), so the config load
+and each mtime re-read log one `[wstweaks]` line naming the values in force,
+exactly once each. TDD: RED `sdk-test-red.log`, GREEN suite **22 passed**.
+Package 0.2.6: 37,996 B, sha256
+`eaf9d34e64b5d6fda9b7c91bac479b0f848d9c0c4f87e8c89c47d5e46f8cefb1`, built
+twice byte-identical, `check` and `fits --build 11cd4438...` exit 0. In game
+(`logsurface-11cd443/`): `LOGSURFACE=1` PASS + EXIT:0 (boot line
+`[wstweaks] config wstweaks.toml loaded (shard_drop_chance=0.25,
+give_bows=false, delete_swords=false, convert_all_biomes=true,
+all_biomes_chance=0.5)`, re-read line after a mid-session edit, exactly 2
+lines total), `LOGSURFACE_SELFTEST=1` FAIL + EXIT:1, CONTROL PASS with zero
+`[wstweaks]` lines in its game log, and the
+allbiomes/deleteswords/configkeys/default legs green.
+Coverage for this family: log surface — `tested` (the former "No log
+surface" gap line from §"Gaps after the migration" above is closed by this
+version).
+
+## Build-proof refresh at 11cd443 (2026-12-13): version 0.2.7, reviewer fix for PR #1986
+
+Gate first (full log: `buildproof-11cd443/gate.log`). Reviewer blocker
+(Dec 12): at tag `wstweaks-0.2.6`, `RECEIPT.md` points to `notes.md` /
+`VALIDATION.md` snapshots ending 0.2.5 / retired pin `1d63e0a`, neither
+recording the 0.2.6 digest `eaf9d34e...` or a ladder at `11cd4438`.
+Publisher mechanics measured in `var/autopilot/publish.py`: the tag snapshot
+carries `src/`, `assets/`, `data/`, `tools/`, `Cargo.toml`,
+`horizon-mod.toml`, `README.md`, `LICENSE*`, `notes.md`, `VALIDATION.md`
+(and removes any root archive), while `RECEIPT.md` is generated at publish
+time from the archive's own manifest — version, bytes, sha256, pins — so the
+proof payload the receipt points at is exactly `notes.md` + `VALIDATION.md`.
+The delivered archive is not in the tag tree; it ships as the release asset.
+Choice: patch bump to **0.2.7** with refreshed proof documents, over
+force-moving the published `wstweaks-0.2.6` tag under its existing registry
+record. The orchestrator appends 0.2.7 to PR #1986 via the publisher (which
+cuts the new tag and generates the matching receipt); this slice pushes no
+tag and publishes nothing.
+
+**Package diff, stated honestly.** No `src/`, `assets/` or `data/` byte
+changed. Entry-by-entry sha comparison of the 0.2.6 and 0.2.7 archives (38
+entries each, same entry list): only `horizon-mod.toml` and `Cargo.toml`
+differ, by the version line 0.2.6 to 0.2.7 (`uses.json` identical). TDD is
+not applicable to a docs/version-only change — there is no runtime or content
+behaviour to write a red test against — so none was written; the in-game
+proof below re-runs the full 0.2.6 leg set on the new bytes instead.
+`src/runtime.rs` is unchanged (sha256 `dbac478f...` tree = package, per
+`verify-sdk-package`). Class/tier `content`/`logic`, MIT rank 0, unchanged.
+
+**Ladder** (through `build-slot.sh`, `BUILD_LOCAL` unset / forwarded first
+per step unless stated): fmt `--check` exit 0 (forwarded),
+clippy `--all-targets -D warnings` exit 0 (forwarded), `cargo test` **22
+passed / 0 failed** (forwarded), `cargo horizon-mod build` x2 byte-identical
+(forwarded, sha256 below, `rm -f Cargo.lock` first), `check` exit 0 and
+`fits --build 11cd4438...` exit 0 `11cd443 made for` (forwarded),
+`verify-sdk-package.py wstweaks` exit 0 (1/1). Two forwarded steps failed on
+exact-step mechanics and were then run scoped-local, logged in
+`launcher-build-forwarded.log` and the first `e2e-default.log` attempt:
+the launcher build (`step build`, forwarded exit 127 — the remote runner
+starts in the port directory, so the campaign-relative launcher path does
+not exist there) and the e2e leg (`step e2e`, forwarded exit 127 for the
+same relative-path reason; this port's `tools/e2e.sh` also names absolute
+campaign paths). Scoped-local (`BUILD_LOCAL=1`) was used only for those two
+steps; every other step ran forwarded.
+
+**Package 0.2.7**: `ports/wstweaks/wstweaks.hmod` **37,996 B**, 38 entries,
+no packed `Cargo.lock`, sha256
+`d7ba56fc55b0ec1ecee25831e9af3a187e783c8cc0ae49f3dc57753352b8aeb3`
+(the receipt the publisher generates will quote this exact digest and the
+`11cd4438...` / `e59da909...` pins read from the package manifest).
+
+**In game on the new bytes** (launcher game `native-11cd443-a9b6e3e2c57e`,
+wstweaks 0.2.7, `launcher-build.log`; legs through `build-slot.sh e2e`,
+headless — no screenshot/visual claim; all assertions parsed `ctl` replies):
+
+| leg | log (`buildproof-11cd443/`) | verdict | parsed values |
+|---|---|---|---|
+| default | `e2e-default.log` | PASS + EXIT:0 | `NETHER_CONVERTED`, `STRAY_CONVERTED`, `OVERWORLD_KEPT`; converted equipment `{mainhand: {count: 1, id: "minecraft:bow"}}`; `inventory: fragment=1 blade=1 blaze_blade=1 lava_blade=1`; all three blade ids `max_damage=4096`; zombie bow kept, wither bows none; `fragments at chance 1: 2` / `0: 0`; `Give Bows=false` bare `{mainhand: stone_sword}`; spawn-stage probe CustomName did NOT survive; blade golem `100.0 -> 96.384... -> 92.384...` vs wooden sword `100.0 -> 99.153... -> 99.153...`; blaze_blade golem `100.0 -> 96.384... -> 92.384...`; blade kill dropped `minecraft:skeleton_skull`, ordinary death none |
+| `SELFTEST=1` | `e2e-selftest.log` | FAIL + EXIT:1 | `FAIL: NEGATIVE: the Nether skeleton converted...` — the conversion assertion can fail |
+| `LOGSURFACE=1` | `e2e-logsurface.log` | PASS + EXIT:0 | load lines 1, re-read lines 1, total `[wstweaks]` lines 2 |
+| `LOGSURFACE=1 LOGSURFACE_SELFTEST=1` | `e2e-logsurface-selftest.log` | FAIL + EXIT:1 | `FAIL: LOGSURFACE_SELFTEST: the re-read line DID appear (1)...` |
+| `ALLBIOMES=1` | `e2e-allbiomes.log` | PASS + EXIT:0 | `OVERWORLD_DARK_CONVERTED` (bow equipment), `OVERWORLD_DARK_KEPT` at 0.0, `OVERWORLD_DARK_KEYOFF_KEPT`, `OVERWORLD_BRIGHT_KEPT` |
+| `DELETESWORDS=1` | `e2e-deleteswords.log` | PASS + EXIT:0 | zombie bow stacks 1; wither bow stacks 1 at `delete_swords=false`, 0 at `true` |
+| `CONFIGKEYS=1` | `e2e-configkeys.log` | PASS + EXIT:0 | `max_damage=50 durability_left=50` on all three blade ids; wooden control 59 |
+| `CONTROL=1` (no package) | `e2e-control.log` | PASS + EXIT:0 | `control inventory: fragment=0 blade=0 blaze_blade=0 lava_blade=0 stick=1`; probe name `WsProbe` survives |
+
+The first allbiomes attempt missed its bright-phase token (empty chat reply
+at the query point, `FAIL` + EXIT:1); the recorded log is the genuine re-run
+on the same bytes, PASS + EXIT:0, and the failed transcript was overwritten,
+not edited. Behaviour bytes are identical to 0.2.6 apart from the version
+lines, so no behaviour change is claimed by this slice.
+
+Coverage rows touched by this slice: build proof for the shipped archive —
+`tested` (this section + VALIDATION.md 0.2.7 table quote the exact digest
+`d7ba56fc...`, pins `11cd4438...`/`e59da909...`, and the full ladder; the
+publisher-generated receipt at the new tag will quote the same digest);
+log surface — `tested` since 0.2.6 (row above, re-run green here);
+spawn-stage conversion — still `blocked(UnspawnedMobEdits::set_kind)` (its
+probe leg re-ran green inside the default/control legs above); blade's own
+fireworks labelling — still open (next slice below).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-Log surface — exact gap line: "**No log surface**: the config read and
-its reloads are silent (fidelity change 5)" (§"Gaps after the
-migration"). First grep the 11cd443 surface (`surface.json` + the
-generated host in `.horizon/sdk`) for any logging/chat/status surface a
-`Hooks`/`ServerHost` mod can call, stopping `blocked(<symbol>)` if
-absent. If present, log the `config/wstweaks.toml` load and its
-mtime re-reads there (the config read in `src/config.rs` is the only
-silent decision this port makes repeatedly). In-game assertion that
-proves it: launch with a non-default config, then `DIAG=1` game-log
-grep shows the parsed `[wstweaks]` config line naming the values in
-force, and the package-free CONTROL game shows none — through
-`build-slot.sh e2e`. Tier `logic`; no behaviour change beyond the
-diagnostic line.
+Blade fireworks labelling — exact gap line: "this port's own blade hit is
+not labelled `minecraft:fireworks` — it still kills through `kill_mob`"
+(§"Gaps after the migration", fidelity change in the 2026-11-18 migration).
+The old log-surface gap that stood here is closed by 0.2.6, recorded above;
+this is the next genuine open item. First grep the 11cd443 SDK surface for
+the labelled-damage entry point (a `fireworks` damage-type hurt on the
+converted mob, e.g. an `entity_hurt`-class handle), stopping
+`blocked(<symbol>)` if absent. If present, replace the `kill_mob` path in
+the blade Part with the labelled 150-damage fireworks hit upstream deals
+(`ImmolationBladeItem.java:23-27`) so the guaranteed skull flows through
+upstream's own damage-source rule as well as the mark. Tier `logic`.
+In-game assertion that proves it: a blade-killed skeleton drops
+`minecraft:skeleton_skull` on the labelled hit while an ordinary death
+drops none, through `build-slot.sh e2e` on the launcher game — and the
+existing default leg's skull assertion must stay green on the new path.

@@ -38,3 +38,74 @@ All builds/tests/e2e went through `ports/tools/build-slot.sh` with
 `CARGO_INCREMENTAL=0`, no bare `cargo`, no `--target-dir` and no private target
 dir. The e2e legs ran in one lease on a fast binary built from these sources,
 against a scratch `HORIZON_HOME`; no player data was touched.
+
+## 0.2.7 build proof at Horizon 11cd443 (supersedes the sections below)
+
+Pin Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. Archive `wstweaks.hmod` 37,996 B,
+sha256 `d7ba56fc55b0ec1ecee25831e9af3a187e783c8cc0ae49f3dc57753352b8aeb3`,
+built twice byte-identical, no packed `Cargo.lock`. This is the build-proof
+refresh for the PR #1986 reviewer blocker: at tag `wstweaks-0.2.6` the receipt
+pointed at notes/VALIDATION snapshots that ended at 0.2.5 / the retired pin
+and never recorded the 0.2.6 digest or a ladder at 11cd443. Publisher
+mechanics (var/autopilot/publish.py): the tag snapshot carries `src/`,
+`assets/`, `data/`, `tools/`, `Cargo.toml`, `horizon-mod.toml`, `README.md`,
+`LICENSE*`, `notes.md` and this file, while `RECEIPT.md` is generated at
+publish time from the archive's own manifest (its sha256 and pins), so the
+proof payload the receipt points at is exactly these two documents. Package
+diff against 0.2.6 (entry-by-entry sha comparison of both archives, 38
+entries each): only `horizon-mod.toml` and `Cargo.toml` differ, by the
+version line 0.2.6 to 0.2.7; no `src/`, `assets/` or `data/` byte changed.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | 22 passed (`buildproof-11cd443/sdk-clippy-test.log`) |
+| clippy `-D warnings` / fmt `--check` | clean, exit 0 (forwarded) |
+| `cargo horizon-mod build` x2 | byte-identical, sha256 above (forwarded) |
+| `cargo horizon-mod check` | exit 0, format native-1/11cd4438.../e59da909... |
+| `fits --build 11cd4438...` | `11cd443 made for`, exit 0 |
+| `verify-sdk-package.py wstweaks` | 1/1 exit 0, tests 22 passed |
+| e2e default (recut, spawn-stage probe, alias) | PASS + EXIT:0 |
+| e2e allbiomes (dark converted/kept/key-off/bright) | PASS + EXIT:0 |
+| e2e deleteswords (bow stacks 1 at false, 0 at true) | PASS + EXIT:0 |
+| e2e configkeys (max_damage 50 on all three ids) | PASS + EXIT:0 |
+| e2e logsurface (DIAG boot load + re-read lines) | PASS + EXIT:0 |
+| `SELFTEST=1` / `LOGSURFACE_SELFTEST=1` | FAIL + EXIT:1 each (fail-capable) |
+| CONTROL (no package) | PASS + EXIT:0 (refuses wstweaks ids) |
+| `check-slice.py wstweaks --strict` | exit 0 |
+| `check-e2e-logs.py wstweaks --strict` | exit 0 |
+
+All logs under `ports/_shared/evidence/wstweaks/buildproof-11cd443/`
+(including `gate.log` with the publisher mechanics and the package diff).
+Headless runs: no screenshot/visual claim; all assertions are parsed `ctl`
+replies. The first allbiomes attempt missed its bright-phase token (empty
+chat reply at the query point); the genuine re-run on the same bytes is the
+recorded `e2e-allbiomes.log`, PASS + EXIT:0.
+
+## 0.2.6 at Horizon 11cd443 (history; superseded by 0.2.7 above)
+
+Pin Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. Archive `wstweaks.hmod` 37,996 B,
+sha256 `eaf9d34e64b5d6fda9b7c91bac479b0f848d9c0c4f87e8c89c47d5e46f8cefb1`,
+built twice byte-identical, no packed `Cargo.lock`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | 22 passed (`evidence/wstweaks/logsurface-11cd443/sdk-test.log`) |
+| clippy `-D warnings` / fmt | clean (`sdk-build-check-fits.log`) |
+| `cargo horizon-mod check` | exit 0 (`sdk-build-check-fits.log`) |
+| `fits --build 11cd4438...` | `11cd443 made for`, exit 0 |
+| `verify-sdk-package.py wstweaks` | 1/1 exit 0 |
+| e2e default (recut, spawn-stage probe, alias) | PASS + EXIT:0 |
+| e2e allbiomes (dark converted/kept/key-off/bright) | PASS + EXIT:0 |
+| e2e deleteswords (bow stacks 1 at false, 0 at true) | PASS + EXIT:0 |
+| e2e configkeys | PASS + EXIT:0 |
+| e2e logsurface (DIAG boot load + re-read lines) | PASS + EXIT:0 |
+| `SELFTEST` / `ALIAS_SELFTEST` / `CONFIG_SELFTEST` / `DELETE_SELFTEST` / `ALLBIOMES_SELFTEST` / `LOGSURFACE_SELFTEST` | FAIL + EXIT:1 each (fail-capable) |
+| CONTROL (no package) | PASS + EXIT:0 (refuses wstweaks ids) |
+| `check-slice.py wstweaks --strict` | exit 0 |
+| `check-e2e-logs.py wstweaks --strict` | 45 logs ok, exit 0 |
+
+All logs under `ports/_shared/evidence/wstweaks/logsurface-11cd443/` (and
+`allbiomes-11cd443/` for the Convert All Biomes slice). The 2026-11-10 table
+above describes the retired `1d63e0a` pin validation and is kept as history.
