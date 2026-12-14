@@ -10,11 +10,12 @@ and its three blade stat keys modelled at the load boundary (0.2.3) are
 implemented and verified, `Delete Swords` is modelled through
 `config/wstweaks.toml` (0.2.4), and `Convert All Biomes` / `All Biomes
 Chance` are modelled through the same file with a stored-light read at
-the spawn (0.2.5), the config log surface is implemented (0.2.6), and the
+the spawn (0.2.5), the config log surface is implemented (0.2.6), the
 0.2.7 build-proof refresh records the exact archive digest and the full
-11cd443 ladder in these notes and VALIDATION.md. Remaining gaps are recorded
-below (the blade's own fireworks damage source labelling, and the spawn-stage
-conversion blocked on `UnspawnedMobEdits::set_kind`).
+11cd443 ladder in these notes and VALIDATION.md, and the blade's own
+beheading hit is now labelled `minecraft:fireworks` (0.2.8). The remaining
+gap recorded below is the spawn-stage conversion blocked on
+`UnspawnedMobEdits::set_kind`.
 
 Campaign pin: Horizon `1d63e0a5a37a7a708eb0b32b49bf0dfeb28ed8a9`, horizon-mixins
 `5a64af938ec86b00d53d16a408aabc0038fb3e57`, `game.rs` SHA-256
@@ -1873,20 +1874,130 @@ fireworks labelling — still open (next slice below).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Blade fireworks labelling at 11cd443 (2026-12-13): labelled hit, version 0.2.8
+
+Gate first (full log: `bladefireworks-11cd443/gate.log` + `upstream.log`).
+Upstream, re-read in the clone at `1962c69` (jar
+`WitherSkeletonTweaks-1.21.1-10.1.1.jar`): `ImmolationBladeItem.java:19-24`
+ignites for 150 s (`:20`), applies the normal sword hit (`:21`), and on an
+`AbstractSkeleton` sets health 1 (`:23`) then deals
+`target.hurt(new DamageSource(holder(DamageTypes.FIREWORKS)), 150)` (`:24`)
+— a plain source with no causing/direct entity — then pushes (`:25-28`).
+`WSTLootModifier.java:33-41` guarantees the skull when the source type is
+`FIREWORKS` or the source entity holds the blade (`:34`, `:53-58`): a
+wither skeleton skull for the exact `WitherSkeleton` (`:36`), a skeleton
+skull for any other `AbstractSkeleton` (`:39`). So only the blade's own
+beheading hit is labelled, and the label is what the skull rule keys on.
+
+SDK verdicts at pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`:
+
+| Candidate | Verdict |
+|---|---|
+| `EntityRef::hurt(host, damage_type, amount, direct, causing)` | **Present.** Generated host `mod_api_generated_host.rs:1226`; vocab `host/entities.rs` `entity_hurt`; game impl `native_entity_invulnerable.rs` `entity_hurt` → `hurt_target` (engine hurt paths: damage type, attacker, armor, cooldown and hurt hooks kept; `Some(false)` for an unregistered type or a kind that cannot be hurt, `None` for a stale handle). Calling it with `direct = causing = None` reproduces upstream's plain `DamageSource`. |
+| `LootDrops.damage_source.damage_type` (the read side) | **Present, already shipped** since the SDK migration (`HurtSource` in `entity/health.rs`; `fireworks_kill` in `src/lib.rs`). |
+| `ServerHost::kill_mob` (the old path) | Present but unlabelled (`/kill` path) — the gap this slice closes. It stays only as the fallback when the labelled hurt is refused. |
+| `LootDrops::weapon_item` as a discriminator | `item/types.rs:181`: a source with `direct == 0` resolves no weapon, so with the mark removed a dropped skull can only come through `fireworks_kill` — the basis of the no-mark diagnostic below. |
+
+**TDD.** RED first: `a_blade_hit_on_the_skeleton_family_is_the_labelled_fireworks_kill`
+failed to compile (8 errors: `FIREWORKS`, `BLADE_BEHEAD_DAMAGE` and
+`BladeHit::lethal_damage` missing), `TEST_EXIT=101`
+(`bladefireworks-11cd443/sdk-test-red.log`). GREEN: `runtime.rs` gains
+`FIREWORKS = "minecraft:fireworks"`, `BLADE_BEHEAD_DAMAGE = 150.0` and
+`BladeHit::lethal_damage: Option<(&str, f32)>` — `Some((FIREWORKS, 150.0))`
+for the skeleton family, `None` otherwise (`BladeHit` drops `Eq`, which
+`f32` cannot implement). The standalone suite is **23 passed** (was 22).
+Glue: `Blade::hurt_enemy` now sets health 1, deals
+`entity.hurt(host, "minecraft:fireworks", 150.0, None, None)`, and only if
+that returns anything but `Some(true)` falls back to the marked
+`kill_mob` path; the shove's three rolls are drawn after the hit, as
+upstream draws them (`ImmolationBladeItem.java:25-28`). The mark stays as
+the delayed-death/fallback path, so the skull now flows through
+upstream's own damage-source rule as well as the mark.
+
+**Package 0.2.8** (`horizon-mod.toml` + `Cargo.toml` 0.2.7 → 0.2.8;
+changelog: the Immolation Blade's beheading hit is now dealt as a labelled
+150-damage `minecraft:fireworks` hit, upstream's own damage source, instead
+of an unlabelled `/kill` — the guaranteed skull flows through the
+fireworks loot rule; `kill_mob` remains only as the refused-hurt fallback):
+`ports/wstweaks/wstweaks.hmod` **38,915 B**, 38 entries, no packed
+`Cargo.lock`, sha256
+`4eba28af30446abc4e73d2c19bc41be454ea1357e4310f31f8a5ddc53c23314e`;
+build ×2 byte-identical, `check` and `fits --build 11cd4438...` exit 0
+(`11cd443 made for`); `verify-sdk-package.py wstweaks` exit 0. Ladder
+through `build-slot.sh` with `BUILD_LOCAL` unset / forwarded first per
+step: fmt `--check` exit 0 (forwarded), clippy `--all-targets -D warnings`
+exit 0 (forwarded), `cargo test` **23 passed / 0 failed** (forwarded),
+package build ×2 / check / fits exit 0 (forwarded). Two forwarded steps
+failed on exact-step mechanics and were then run scoped-local
+(`BUILD_LOCAL=1`), logged in `launcher-build-forwarded.log` and
+`e2e-bladefireworks-forwarded.log`: the launcher build (step build,
+forwarded exit 127 — the remote runner starts in the port directory, so
+the campaign-relative launcher path does not exist there) and the e2e leg
+(step e2e, forwarded exit 127, same relative-path reason; this port's
+`tools/e2e.sh` also names absolute campaign paths). Scoped-local was used
+only for those two steps.
+
+**In game** (launcher game `native-11cd443-bc9e9987b821`, wstweaks 0.2.8,
+`launcher-build.log`; legs through `build-slot.sh e2e`, headless — no
+screenshot/visual claim; all assertions parsed `ctl` replies):
+
+| leg | log (`bladefireworks-11cd443/`) | verdict | parsed values |
+|---|---|---|---|
+| `BLADEFIREWORKS=1` | `e2e-bladefireworks.log` | PASS + EXIT:0 | ordinary skeleton death `skeleton_skull stacks: 0`; blade kill `skeleton_skull stacks: 1 (want exactly 1)` with the skull item entity parsed (`count: 1, item: minecraft:skeleton_skull`); inventory skull count 0 after the wait |
+| no-mark diagnostic (`BLADEFIREWORKS=1`, mark call temporarily removed and a rebuilt launcher game) | `e2e-bladefireworks-nomark.log` | PASS + EXIT:0 | ordinary `stacks: 0`; blade kill `stacks: 1` with no mark — only the fireworks loot rule can have added it |
+| `BLADEFIREWORKS=1 BLADEFIREWORKS_SELFTEST=1` | `e2e-bladefireworks-selftest.log` | FAIL + EXIT:1 | `FAIL: BLADEFIREWORKS_SELFTEST: the blade kill DID drop exactly 1 minecraft:skeleton_skull stack…` — the labelled-kill assertion can fail |
+| default | `e2e-default.log` | PASS + EXIT:0 | `NETHER_CONVERTED`, `STRAY_CONVERTED`, `OVERWORLD_KEPT`; converted bow equipment; `inventory: fragment=1 blade=1 blaze_blade=1 lava_blade=1`; all three blade ids `max_damage=4096`; fragments chance 1 → 2 stacks / 0 → 0; spawn-stage probe CustomName did NOT survive; blade golem `100.0 -> 96.384... -> 92.384...` vs wooden sword `100.0 -> 99.153... -> 99.153...`; blaze_blade golem same fire curve; blade kill `skeleton_skull stacks: 1 (want exactly 1)`, ordinary death 0 |
+| `SELFTEST=1` | `e2e-selftest.log` | FAIL + EXIT:1 | `FAIL: NEGATIVE: the Nether skeleton converted...` |
+| `LOGSURFACE=1` | `e2e-logsurface.log` | PASS + EXIT:0 | load lines 1, re-read lines 1, total `[wstweaks]` lines 2 |
+| `LOGSURFACE=1 LOGSURFACE_SELFTEST=1` | `e2e-logsurface-selftest.log` | FAIL + EXIT:1 | `FAIL: LOGSURFACE_SELFTEST: the re-read line DID appear (1)...` |
+| `ALLBIOMES=1` | `e2e-allbiomes.log` | PASS + EXIT:0 | `OVERWORLD_DARK_CONVERTED`, `OVERWORLD_DARK_KEPT` at 0.0, `OVERWORLD_DARK_KEYOFF_KEPT`, `OVERWORLD_BRIGHT_KEPT` |
+| `DELETESWORDS=1` | `e2e-deleteswords.log` | PASS + EXIT:0 | zombie bow stacks 1; wither bow stacks 1 at `delete_swords=false`, 0 at `true` |
+| `CONFIGKEYS=1` | `e2e-configkeys.log` | PASS + EXIT:0 | `max_damage=50 durability_left=50` on all three blade ids; wooden control 59 |
+| `CONTROL=1` (no package) | `e2e-control.log` | PASS + EXIT:0 | `CONTROL_SKELETON_KEPT`; `control inventory: fragment=0 blade=0 blaze_blade=0 lava_blade=0 stick=1`; probe name survives |
+
+The no-mark diagnostic is the discriminator for the label itself: with
+`mark_blade_kill` disabled the only remaining skull paths are
+`blade_in_hand` (impossible here — a plain fireworks source has
+`direct == 0`, so `weapon_item` resolves nothing) and `fireworks_kill`.
+A skull in that run therefore proves the death's loot context carried
+`damage_type == minecraft:fireworks`. The diagnostic source change was
+restored byte-for-byte before the final legs (package bytes unchanged).
+
+One intermittent miss was measured and handled honestly: the first
+`BLADEFIREWORKS_SELFTEST` attempt read 0 skull stacks (bone and arrow on
+the ground, the skeleton dead at the summon point) and failed via its
+"either way" branch; the genuine rerun on the same bytes read exactly 1
+and fails via the DID branch, as recorded. The prime suspect is the
+player picking up a skull scattered to their feet during the wait, so
+the mini leg now steps the player 8 blocks away right after the swing
+and prints the inventory skull count (0 in the recorded runs); the
+recorded `e2e-bladefireworks-rerun1.log` (pre-step-away PASS) is kept
+beside the final leg. Behaviour bytes are the shipped 0.2.8 ones
+throughout; only the harness changed.
+
+Coverage for this family: blade fireworks labelling — `tested` (labelled
+kill drops exactly 1 parsed `minecraft:skeleton_skull`, ordinary death
+drops none, no-mark diagnostic, selftest inversion below); the former
+"this port's own blade hit is not labelled `minecraft:fireworks`" gap line
+is closed by this version. Spawn-stage stays
+`blocked(UnspawnedMobEdits::set_kind)` (its probe leg re-runs inside the
+default/control legs).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
 ## Next slice
 
-Blade fireworks labelling — exact gap line: "this port's own blade hit is
-not labelled `minecraft:fireworks` — it still kills through `kill_mob`"
-(§"Gaps after the migration", fidelity change in the 2026-11-18 migration).
-The old log-surface gap that stood here is closed by 0.2.6, recorded above;
-this is the next genuine open item. First grep the 11cd443 SDK surface for
-the labelled-damage entry point (a `fireworks` damage-type hurt on the
-converted mob, e.g. an `entity_hurt`-class handle), stopping
-`blocked(<symbol>)` if absent. If present, replace the `kill_mob` path in
-the blade Part with the labelled 150-damage fireworks hit upstream deals
-(`ImmolationBladeItem.java:23-27`) so the guaranteed skull flows through
-upstream's own damage-source rule as well as the mark. Tier `logic`.
-In-game assertion that proves it: a blade-killed skeleton drops
-`minecraft:skeleton_skull` on the labelled hit while an ordinary death
-drops none, through `build-slot.sh e2e` on the launcher game — and the
-existing default leg's skull assertion must stay green on the new path.
+Spawn-stage conversion re-verification is not available at this pin
+(`blocked(UnspawnedMobEdits::set_kind)`, re-audited 2026-12-11), so the
+next genuine open item is the converted-mob equipment fidelity recorded
+in §Gaps: upstream converts in place during `FinalizeSpawnEvent` and, with
+`Give Bows` on, puts a fresh bow in the converted mob's main hand; this
+port discard-and-respawns bare-then-equipped through `mob_spawned`. Gate
+first at the then-current pin: grep the SDK for a writable kind on
+`UnspawnedMobEdits` (or a spawn-time equipment/NBT write on the unspawned
+handle) again, stopping `blocked(UnspawnedMobEdits::set_kind)` if still
+absent. If present, move conversion to `finalize_spawn` and prove it with
+the existing `WsProbe` discriminator: a named Nether skeleton summoned
+with `CustomName`/`PersistenceRequired` keeps both through conversion on
+the modded game while the package-free control behaves identically —
+through `build-slot.sh e2e`. Tier `logic`.

@@ -96,6 +96,17 @@
 #                exactly two [wstweaks] lines total (no per-event spam)
 #   LOGSURFACE=1 LOGSURFACE_SELFTEST=1: inverts the re-read assertion
 #                -> FAIL + EXIT:1 there
+# Blade fireworks labelling (0.2.8): upstream's beheading hit is a labelled
+# 150-damage `minecraft:fireworks` hit (`ImmolationBladeItem.java:23-24`),
+# and the guaranteed skull keys on that label (`WSTLootModifier.java:34`).
+# The port now deals it through `EntityRef::hurt` instead of killing through
+# `/kill`.
+#   BLADEFIREWORKS=1: an ordinary skeleton death drops no
+#                 `minecraft:skeleton_skull` (parsed 0) and a blade kill
+#                 drops exactly 1 stack (parsed), the default leg's
+#                 beheading assertion on its own
+#   BLADEFIREWORKS=1 BLADEFIREWORKS_SELFTEST=1: inverts the labelled-kill
+#                 skull assertion -> FAIL + EXIT:1 there
 # The CONTROL leg also asserts its game log holds zero `[wstweaks]` lines.
 set -euo pipefail
 
@@ -138,6 +149,10 @@ ALLBIOMES_SELFTEST=${ALLBIOMES_SELFTEST:-0}
 # mid-session edit after); LOGSURFACE_SELFTEST=1 inverts its re-read assertion.
 LOGSURFACE=${LOGSURFACE:-0}
 LOGSURFACE_SELFTEST=${LOGSURFACE_SELFTEST:-0}
+# BLADEFIREWORKS=1 runs the labelled-hit skull leg (ordinary death vs blade
+# kill); BLADEFIREWORKS_SELFTEST=1 inverts its skull-count assertion.
+BLADEFIREWORKS=${BLADEFIREWORKS:-0}
+BLADEFIREWORKS_SELFTEST=${BLADEFIREWORKS_SELFTEST:-0}
 if [ "$CONTROL" = 1 ]; then
     [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
@@ -714,12 +729,88 @@ logsurface_leg() {
     exit 0
 }
 
+# BLADEFIREWORKS=1: the labelled-hit skull leg. Upstream's blade beheading
+# is a 150-damage `minecraft:fireworks` hit at 1 health
+# (`ImmolationBladeItem.java:23-24`) and the guaranteed skull keys on that
+# label (`WSTLootModifier.java:34,38-40`: a skeleton skull for any
+# AbstractSkeleton besides the exact wither skeleton). The differential is
+# the same mob killed ordinarily: parsed skeleton_skull stacks 0. The blade
+# kill must drop exactly 1 stack (parsed), not merely at least one.
+bladefireworks_leg() {
+    echo "== bladefireworks: arena =="
+    launch "$WORLD"
+    locate_config
+    ctl command "time set noon" >/dev/null
+    ctl command "weather clear" >/dev/null
+    ctl command "difficulty normal" >/dev/null
+    ctl command "fill -10 63 -10 10 63 10 minecraft:stone" >/dev/null
+    ctl command "fill -10 64 -10 10 72 10 minecraft:air" >/dev/null
+    ctl command "kill @e[type=!player]" >/dev/null
+    ctl tp 0 64 0
+    sleep 1
+
+    echo "== bladefireworks: ordinary skeleton death drops no skull (differential) =="
+    ctl command "summon minecraft:skeleton 2 64 0 {NoAI:1b}" >/dev/null
+    sleep 1
+    ctl command "kill @e[type=minecraft:skeleton]" >/dev/null
+    sleep 2
+    items=$(ctl entities 10 item)
+    echo "-- ordinary skeleton death items:"; echo "$items"
+    n_ordinary=$(count_items "$items" minecraft:skeleton_skull)
+    echo "ordinary death skeleton_skull stacks: $n_ordinary (want 0)"
+    [ "$n_ordinary" -eq 0 ] || fail "an ordinary skeleton death dropped a skeleton skull: $items"
+
+    echo "== bladefireworks: blade kill drops exactly minecraft:skeleton_skull x1 =="
+    ctl command "kill @e[type=minecraft:item]" >/dev/null
+    sleep 1
+    ctl command "summon minecraft:skeleton 2 64 0 {NoAI:1b}" >/dev/null
+    sleep 1
+    skeleton=$(mob_id_near skeleton 3)
+    [ -n "$skeleton" ] || fail "no skeleton at the summon point for the labelled blade kill"
+    ctl give wstweaks:immolation_blade 1 >/dev/null || fail "cannot give the blade"
+    sleep 1
+    ctl select wstweaks:immolation_blade >/dev/null || fail "cannot select the blade"
+    echo "bladefireworks target: id=$skeleton"
+    ctl attack "$skeleton" >/dev/null || fail "the blade swing missed the skeleton"
+    echo "bladefireworks held after the swing: $(ctl inventory | jq -c '{selected, held}')"
+    echo "skeletons after the swing: $(ctl entities 10 skeleton | jq -c '[.entities[] | {id, health, distance}]')"
+    # Step away at once: a skull scattered to the player's feet is picked
+    # up during the wait and the ground query then reads 0 (measured, one
+    # run in four: bone/arrow on the ground, no skull, no inventory read).
+    # From 8 blocks away the drops stay on the ground; the query radius
+    # below covers the summon point from there, and the inventory count
+    # is printed so a pickup would still be visible in the log.
+    ctl tp 0 64 8 >/dev/null || fail "cannot step away after the swing"
+    sleep 5
+    items=$(ctl entities 16 item)
+    echo "-- blade-killed skeleton items:"; echo "$items"
+    inv_skull=$(ctl inventory | jq -r '(.counts["minecraft:skeleton_skull"] // 0)')
+    echo "inventory skeleton_skull count after the wait: $inv_skull (want 0)"
+    n_skull=$(count_items "$items" minecraft:skeleton_skull)
+    echo "blade kill skeleton_skull stacks: $n_skull (want exactly 1)"
+    if [ "$BLADEFIREWORKS_SELFTEST" = 1 ]; then
+        if [ "$n_skull" -eq 1 ]; then
+            fail "BLADEFIREWORKS_SELFTEST: the blade kill DID drop exactly 1 minecraft:skeleton_skull stack, but this leg expects it not to"
+        fi
+        fail "BLADEFIREWORKS_SELFTEST: the blade kill did not drop exactly 1 skeleton_skull either way ($n_skull stacks)"
+    fi
+    [ "$n_skull" -eq 1 ] || fail "the labelled blade kill did not drop exactly 1 minecraft:skeleton_skull ($n_skull stacks): $items"
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: wstweaks bladefireworks (ordinary death skeleton_skull stacks 0, labelled blade kill exactly 1)"
+    echo "EXIT:0"
+    exit 0
+}
+
 echo "== launch (world WsTweaksE2E, game $GAME) =="
 if [ "$CONTROL" = 1 ]; then control_leg; fi
 if [ "$CONFIGKEYS" = 1 ]; then configkeys_leg; fi
 if [ "$DELETESWORDS" = 1 ]; then deleteswords_leg; fi
 if [ "$ALLBIOMES" = 1 ]; then allbiomes_leg; fi
 if [ "$LOGSURFACE" = 1 ]; then logsurface_leg; fi
+if [ "$BLADEFIREWORKS" = 1 ]; then bladefireworks_leg; fi
 launch
 locate_config
 ctl command "time set noon"
@@ -1022,8 +1113,10 @@ echo "skeletons after the swing: $(ctl entities 10 skeleton | jq -c '[.entities[
 sleep 5
 items=$(ctl entities 10 item)
 echo "-- blade-killed skeleton items:"; echo "$items"
-[ "$(count_items "$items" minecraft:skeleton_skull)" -ge 1 ] \
-    || fail "the blade kill did not guarantee a skeleton skull"
+n_blade_skull=$(count_items "$items" minecraft:skeleton_skull)
+echo "blade kill skeleton_skull stacks: $n_blade_skull (want exactly 1)"
+[ "$n_blade_skull" -eq 1 ] \
+    || fail "the blade kill did not drop exactly 1 skeleton skull ($n_blade_skull stacks)"
 
 ctl quit >/dev/null 2>&1 || true
 sleep 2

@@ -49,10 +49,6 @@ const BLADE_MARK_TICKS: i64 = 100;
 /// This mod's id, which the manifest and the config file both use.
 const MOD_ID: &str = "wstweaks";
 
-/// The one damage type that guarantees a skull besides the blade itself
-/// (`WSTLootModifier.java:33-42`).
-const FIREWORKS: &str = "minecraft:fireworks";
-
 /// The keys the runtime's rules compare, resolved once at registration.
 ///
 /// The runtime names items by id (`minecraft:bow`), while the API identifies them by
@@ -308,8 +304,12 @@ impl Hooks for Mod {
 #[mod_api::horizon_part]
 impl ItemPart for Blade {
     /// A player's hit landed on `event.entity` while holding the blade: ignite it for 150 s
-    /// and, for the skeleton family, set it to one health, kill it (its loot rolls, and the
-    /// mark guarantees the skull) and shove it (`ImmolationBladeItem.java:19-32`).
+    /// and, for the skeleton family, set it to one health, deal upstream's labelled
+    /// 150-damage `minecraft:fireworks` hit (plain source, no causing/direct entity;
+    /// `ImmolationBladeItem.java:23-24`) and shove it (`:25-28`). The loot rolls with
+    /// that damage source, so the guaranteed skull flows through upstream's own
+    /// fireworks rule in `loot_drops`; the mark and the `/kill` path remain only as
+    /// a fallback for a refused labelled hurt.
     fn hurt_enemy(&self, host: &mut dyn ServerHost, event: &mut HurtEnemyEvent<'_>) {
         let Some(entity) = host.entity(event.entity) else {
             return;
@@ -326,7 +326,25 @@ impl ItemPart for Blade {
         if let Some(living) = host.living(entity) {
             let _ = living.set_health(host, 1.0);
         }
-        let dimension = host.dimension().to_owned();
+        // Upstream's labelled beheading hit (`ImmolationBladeItem.java:24`):
+        // `Entity.hurt` with a plain `minecraft:fireworks` source — no direct
+        // or causing entity, exactly as upstream's `new DamageSource(holder)`
+        // carries none — for 150, dealt at the 1 health set above. The death's
+        // loot rolls with `damage_source.damage_type == minecraft:fireworks`,
+        // which is what `fireworks_kill` keys the guaranteed skull on.
+        let labelled_taken = hit.lethal_damage.is_some_and(|(damage_type, amount)| {
+            entity.hurt(host, damage_type, amount, None, None) == Some(true)
+        });
+        if !labelled_taken {
+            // Fallback only: the labelled hurt was refused (a stale handle,
+            // an unregistered type, or a kind that cannot be hurt), so keep
+            // the verified kill path — `/kill`'s loot rolls through
+            // `loot_drops`, which the mark has prepared to hand it the skull.
+            let dimension = host.dimension().to_owned();
+            let _ = host.kill_mob(&dimension, event.entity);
+        }
+        // The shove's three rolls are drawn after the hit, as upstream draws
+        // them after `target.hurt(...)` (`ImmolationBladeItem.java:25-28`).
         let shove = level.and_then(|level| {
             level.with_random(host, |random| {
                 runtime::blade_shove(
@@ -336,9 +354,6 @@ impl ItemPart for Blade {
                 )
             })
         });
-        // `/kill`'s path: it dies, and its loot rolls through `loot_drops` above, which the
-        // mark has prepared to hand it the skull.
-        let _ = host.kill_mob(&dimension, event.entity);
         if let Some(shove) = shove {
             // A kill can leave the handle stale; a refused shove is cosmetic only.
             let _ = entity.push(host, shove);
@@ -474,7 +489,7 @@ fn blade_in_hand(ids: &Ids, context: &mod_api::LootDrops<'_>, host: &dyn Host) -
 fn fireworks_kill(context: &mod_api::LootDrops<'_>) -> bool {
     context
         .damage_source
-        .is_some_and(|source| source.damage_type == FIREWORKS)
+        .is_some_and(|source| source.damage_type == runtime::FIREWORKS)
 }
 
 fn mark_blade_kill(id: u32, now: i64) {

@@ -39,7 +39,43 @@ All builds/tests/e2e went through `ports/tools/build-slot.sh` with
 dir. The e2e legs ran in one lease on a fast binary built from these sources,
 against a scratch `HORIZON_HOME`; no player data was touched.
 
-## 0.2.7 build proof at Horizon 11cd443 (supersedes the sections below)
+## 0.2.8 blade fireworks labelling at Horizon 11cd443 (supersedes the sections below)
+
+Pin Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. Archive `wstweaks.hmod` 38,915 B,
+sha256 `4eba28af30446abc4e73d2c19bc41be454ea1357e4310f31f8a5ddc53c23314e`,
+built twice byte-identical, no packed `Cargo.lock`. The Immolation Blade's
+beheading hit is now dealt as upstream deals it: health set to 1, then a
+labelled 150-damage `minecraft:fireworks` hit with a plain source
+(`ImmolationBladeItem.java:23-24`; the skull rule keys on that label,
+`WSTLootModifier.java:34`), through `EntityRef::hurt` at this pin. The
+marked `kill_mob` path remains only as the fallback when the labelled hurt
+is refused.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | 23 passed (`bladefireworks-11cd443/sdk-test-clippy.log`) |
+| clippy `-D warnings` / fmt `--check` | clean, exit 0 (forwarded) |
+| `cargo horizon-mod build` x2 | byte-identical, sha256 above (forwarded) |
+| `cargo horizon-mod check` | exit 0, format native-1/11cd4438.../e59da909... |
+| `fits --build 11cd4438...` | `11cd443 made for`, exit 0 |
+| `verify-sdk-package.py wstweaks` | 1/1 exit 0 |
+| e2e bladefireworks (ordinary 0 skulls, labelled blade kill exactly 1 parsed) | PASS + EXIT:0 |
+| e2e bladefireworks no-mark diagnostic (mark removed; skull can only come via the fireworks loot rule) | PASS + EXIT:0, exactly 1 parsed |
+| e2e default (recut, spawn-stage probe, alias, blade stats, exact-1 skull) | PASS + EXIT:0 |
+| e2e allbiomes / deleteswords / configkeys / logsurface / control | PASS + EXIT:0 each |
+| `SELFTEST=1` / `BLADEFIREWORKS_SELFTEST=1` / `LOGSURFACE_SELFTEST=1` | FAIL + EXIT:1 each (fail-capable) |
+| `check-slice.py wstweaks --strict` | exit 0 |
+| `check-e2e-logs.py wstweaks --strict` | exit 0 |
+
+All logs under `ports/_shared/evidence/wstweaks/bladefireworks-11cd443/`
+(including `gate.log`/`upstream.log` with the labelled-hurt surface
+verdicts, and the forwarded exit-127 logs for the launcher build and the
+first e2e attempt; those two steps ran scoped-local after the logged
+forwarded failures). Headless runs: no screenshot/visual claim; all
+assertions are parsed `ctl` replies.
+
+## 0.2.7 build proof at Horizon 11cd443 (superseded by 0.2.8 above)
 
 Pin Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. Archive `wstweaks.hmod` 37,996 B,

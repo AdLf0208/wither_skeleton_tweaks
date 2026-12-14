@@ -254,6 +254,15 @@ pub const SKELETON_SKULL: &str = "minecraft:skeleton_skull";
 pub const SHARD_DROP_CHANCE: f32 = 1.0;
 pub const BLADE_FIRE_SECONDS: u32 = 150;
 
+/// The damage type of the blade's beheading hit (`DamageTypes.FIREWORKS`,
+/// `ImmolationBladeItem.java:24`): the label upstream's loot modifier keys
+/// the guaranteed skull on (`WSTLootModifier.java:34`).
+pub const FIREWORKS: &str = "minecraft:fireworks";
+
+/// The beheading hit's amount (`ImmolationBladeItem.java:24`): dealt after
+/// the target is set to 1 health, so it is lethal however armor absorbs it.
+pub const BLADE_BEHEAD_DAMAGE: f32 = 150.0;
+
 /// The port's config surface (`config/wstweaks.toml`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
@@ -414,20 +423,27 @@ pub fn fragment_for(kind: &str, drops: &[Drop], chance: f32, roll: f32) -> bool 
 }
 
 /// What a blade hit does beyond the sword's own damage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BladeHit {
     /// How long the target burns.
     pub fire_ticks: u32,
     /// Whether the hit is lethal and guarantees a skull.
     pub behead: bool,
+    /// The labelled lethal hit dealt after the target is set to 1 health:
+    /// `(damage_type, amount)` — upstream's plain `minecraft:fireworks`
+    /// source for 150 (`ImmolationBladeItem.java:23-24`). `None` when the
+    /// hit does not behead, so no labelled hit is dealt at all.
+    pub lethal_damage: Option<(&'static str, f32)>,
 }
 
 /// A blade hit ignites every mob; the skeleton family is also beheaded
 /// (`ImmolationBladeItem.java:19-32`).
 pub fn blade_hit(kind: &str) -> BladeHit {
+    let behead = is_skeleton_family(kind);
     BladeHit {
         fire_ticks: BLADE_FIRE_SECONDS * 20,
-        behead: is_skeleton_family(kind),
+        behead,
+        lethal_damage: behead.then_some((FIREWORKS, BLADE_BEHEAD_DAMAGE)),
     }
 }
 
@@ -617,6 +633,31 @@ mod tests {
         assert_eq!(guaranteed_skull(STRAY), Some(SKELETON_SKULL));
         assert_eq!(guaranteed_skull(BOGGED), Some(SKELETON_SKULL));
         assert_eq!(guaranteed_skull("minecraft:zombie"), None);
+    }
+
+    #[test]
+    fn a_blade_hit_on_the_skeleton_family_is_the_labelled_fireworks_kill() {
+        // Upstream (`ImmolationBladeItem.java:23-24`): the target is set to
+        // 1 health, then dealt a 150-damage `minecraft:fireworks` hit — the
+        // label `WSTLootModifier.java:34` keys the guaranteed skull on.
+        assert_eq!(FIREWORKS, "minecraft:fireworks");
+        assert_eq!(BLADE_BEHEAD_DAMAGE, 150.0);
+        for kind in [SKELETON, WITHER_SKELETON, STRAY, BOGGED] {
+            let hit = blade_hit(kind);
+            assert_eq!(
+                hit.lethal_damage,
+                Some((FIREWORKS, BLADE_BEHEAD_DAMAGE)),
+                "{kind}"
+            );
+            // From the 1 health upstream sets first, the labelled hit kills.
+            let (_, amount) = hit.lethal_damage.expect("skeleton family beheads");
+            assert!(amount > 1.0, "{kind}: {amount}");
+            // And the skull that kill guarantees is the family skull.
+            assert!(guaranteed_skull(kind).is_some(), "{kind}");
+        }
+        // A non-skeleton mob is ignited but never beheaded: no labelled hit.
+        assert_eq!(blade_hit("minecraft:zombie").lethal_damage, None);
+        assert_eq!(blade_hit("minecraft:iron_golem").lethal_damage, None);
     }
 
     #[test]
