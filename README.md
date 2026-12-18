@@ -44,8 +44,8 @@ rm -f Cargo.lock                            # the SDK crate adds none; a lock ch
 cargo horizon-mod build                     # -> target/horizon-mod/wstweaks.hmod
 cp target/horizon-mod/wstweaks.hmod ./wstweaks.hmod
 cargo horizon-mod check wstweaks.hmod
-HORIZON_SDK_BASE=<campaign>/ports/_shared/sdk/11cd443/channel \
-  cargo horizon-mod fits wstweaks.hmod --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be
+HORIZON_SDK_BASE=<campaign>/ports/_shared/sdk/7ec3f5b/channel \
+  cargo horizon-mod fits wstweaks.hmod --build 7ec3f5b46c2cd06bff377e8080bffef3e7edff19
 ```
 
 A native mod is compiled into a game by the launcher
