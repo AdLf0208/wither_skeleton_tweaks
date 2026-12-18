@@ -15,6 +15,16 @@
 # 4. Immolation Blade: a blade hit sets an iron golem on fire (its health keeps
 #    falling after the hit) while a wooden sword does not. A blade kill beheads
 #    a skeleton (a guaranteed skeleton skull) while `/kill` does not.
+# 5. Recipes (the parity rule): after the main assertions, a second offscreen
+#    launch (menu clicks need a renderer; the hosted runner provides Xvfb +
+#    lavapipe) crafts both carried recipes in a crafting table
+#    (tools/craft_check.py): a vanilla control first, then
+#    `wstweaks:immolation_blade` from 4 blaze rods, 2 nether stars and a
+#    stick, then `minecraft:wither_skeleton_skull` from nine
+#    `wstweaks:fragment` - asserting the result id and count, that the
+#    ingredients were consumed, and that a wrong pattern leaves the result
+#    empty - and takes one screenshot of the blade grid for the report's
+#    read-open verdict.
 #
 #   tools/e2e.sh            # GAME/CTL from a launcher-built game (see below)
 #
@@ -30,10 +40,10 @@
 #  * The package is compiled into the game by the launcher; without it the
 #    fragment/blade ids are unknown and no conversion happens.
 #
-# Harness (pin 11cd443 recut, 2026-12-11): build + export the game first, then
+# Harness (pin 7ec3f5b recut, 2026-12-16; the 11cd443 recut was 2026-12-11): build + export the game first, then
 # run this script through the slot registry:
-#   ports/tools/launcher-game.sh build wstweaks --rebuild
-#   eval "$(ports/tools/launcher-game.sh env wstweaks)"
+#   ports/tools/gh-slice.sh prepare (hosted) wstweaks --rebuild
+#   eval "$(ports/tools/hosted workflow env (gh-slice.sh) wstweaks)"
 #   ports/tools/build-slot.sh e2e --job recut-wstweaks --port ports/wstweaks -- \
 #       bash ports/wstweaks/tools/e2e.sh
 # `env` exports GAME/CTL (the launcher-built pair), CONTROL_GAME (the same
@@ -110,12 +120,12 @@
 # The CONTROL leg also asserts its game log holds zero `[wstweaks]` lines.
 set -euo pipefail
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/wstweaks
-# GAME/CTL/CONTROL_GAME/RES come from `launcher-game.sh env wstweaks`. CTL
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
+# GAME/CTL/CONTROL_GAME/RES come from `hosted workflow env (gh-slice.sh) wstweaks`. CTL
 # falls back to the shared pair at this pin (protocol-identical); GAME has no
 # fallback, because only the launcher-built game carries this package.
-CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-11cd443/horizon-ctl}
+CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-7ec3f5b/horizon-ctl}
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
@@ -154,7 +164,7 @@ LOGSURFACE_SELFTEST=${LOGSURFACE_SELFTEST:-0}
 BLADEFIREWORKS=${BLADEFIREWORKS:-0}
 BLADEFIREWORKS_SELFTEST=${BLADEFIREWORKS_SELFTEST:-0}
 if [ "$CONTROL" = 1 ]; then
-    [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
+    [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (hosted workflow env (gh-slice.sh) sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
 fi
 WORLD=WsTweaksE2E
@@ -164,7 +174,7 @@ mkdir -p "$(dirname "$LOG")"
 exec > >(tee "$LOG") 2>&1
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; exit 1; }
-[ -n "$GAME" ] && [ -x "$GAME" ] || { echo "missing game: GAME='${GAME:-}' — build it first: ports/tools/launcher-game.sh build wstweaks --rebuild && eval \"\$(ports/tools/launcher-game.sh env wstweaks)\"" >&2; exit 1; }
+[ -n "$GAME" ] && [ -x "$GAME" ] || { echo "missing game: GAME='${GAME:-}' — build it first: ports/tools/gh-slice.sh prepare (hosted) wstweaks --rebuild && eval \"\$(ports/tools/hosted workflow env (gh-slice.sh) wstweaks)\"" >&2; exit 1; }
 [ -d "$RES/assets" ] || { echo "missing prepared resources: $RES" >&2; exit 1; }
 command -v jq >/dev/null || { echo "missing jq" >&2; exit 1; }
 
@@ -260,6 +270,17 @@ launch() { # launch [WORLD]
     # CONTROL_GAME leg); content and code travel in the one .hmod.
     "$CTL" --socket "$SOCK" launch "${args[@]}"
     ctl wait-ready 120
+}
+
+# A second, renderer-backed launch for the menu craft: `click-slot` answers
+# "no renderer yet" on the headless game, and the hosted e2e runner provides
+# Xvfb + lavapipe for exactly this (the template's e2e step is named
+# "offscreen under Xvfb/lavapipe"). Same world, same scratch home.
+launch_rendered() {
+    rm -f "$SOCK"
+    "$CTL" --socket "$SOCK" launch --game "$GAME" --world "$WORLD" --seed 20261105 --creative \
+        --offscreen --wait --game-dir "$SCRATCH/game" --resources "$RES"
+    ctl wait-ready 180
 }
 
 # The game's registered Server config file: the launcher game writes the
@@ -844,7 +865,7 @@ if [ "$WANT_CONVERTED" = 1 ]; then
     expect NETHER_CONVERTED "$out"
 else
     case "$out" in
-        *NETHER_CONVERTED*) fail "NEGATIVE: the Nether skeleton converted, but this leg expects it not to" ;;
+        *NETHER_CONVERTED*) fail "NEGATIVE: the Nether skeleton converted, but this leg expects it not to (selftest, must fail)" ;;
     esac
     echo "NEGATIVE leg reached the conversion assertion as designed"
 fi
@@ -996,7 +1017,7 @@ echo "== spawn-stage probe: named Nether skeleton (CustomName discriminator) =="
 # Verbatim probe from the spawn-stage slice: a finalize-stage conversion
 # would keep the summoned mob's CustomName/PersistenceRequired; the current
 # mob_spawned discard-and-respawn cannot. The replies are quoted verbatim
-# and the outcome recorded either way (blocked surface at 11cd443: absent).
+# and the outcome recorded either way (blocked surface re-gated at 7ec3f5b: absent).
 ctl command "execute in minecraft:the_nether run summon minecraft:skeleton 0 64 0 {CustomName:'\"WsProbe\"',PersistenceRequired:1b}"
 sleep 1
 probe_converted=$(ctl command "execute in minecraft:the_nether if entity @e[type=minecraft:wither_skeleton,x=0,y=64,z=0,distance=..4] run say PROBE_CONVERTED")
@@ -1118,10 +1139,24 @@ echo "blade kill skeleton_skull stacks: $n_blade_skull (want exactly 1)"
 [ "$n_blade_skull" -eq 1 ] \
     || fail "the blade kill did not drop exactly 1 skeleton skull ($n_blade_skull stacks)"
 
+echo "== recipes: offscreen craft proof (menu clicks need a renderer) =="
+ctl quit >/dev/null 2>&1 || true
+sleep 5
+launch_rendered
+ctl command "setblock -8 64 -8 minecraft:crafting_table" >/dev/null
+ctl tp -8.5 64 -6.5
+sleep 1
+SHOTS=${SHOT_DIR:-/tmp/opencode/wstweaks-shots}
+mkdir -p "$SHOTS"
+timeout 900 python3 "$PORT/tools/craft_check.py" "$SOCK" "$CTL" -8 64 -8 "$SHOTS/recipes-craft.png" \
+    || fail "the carried recipes did not craft"
+ctl quit >/dev/null 2>&1 || true
+sleep 2
+
 ctl quit >/dev/null 2>&1 || true
 sleep 2
 trap - EXIT
 rm -rf "$SCRATCH" 2>/dev/null || true
-echo "done: nether skeleton + stray converted, overworld skeleton kept, items giveable, fragment chance 1 -> drop / chance 0 -> none, blade burns but wooden sword does not, blaze_blade alias ignites, blade kill beheads a skeleton"
-echo "PASS: wstweaks recut 11cd443 (conversion with a fresh bow and Give Bows=false bare, cleanup, fragment chance 1/0, blade fire differential, blaze_blade alias fire, blade beheading)"
+echo "done: nether skeleton + stray converted, overworld skeleton kept, items giveable, fragment chance 1 -> drop / chance 0 -> none, blade burns but wooden sword does not, blaze_blade alias ignites, blade kill beheads a skeleton, both carried recipes crafted"
+echo "PASS: wstweaks recut 7ec3f5b (conversion with a fresh bow and Give Bows=false bare, cleanup, fragment chance 1/0, blade fire differential, blaze_blade alias fire, blade beheading, carried recipes crafted)"
 echo "EXIT:0"
